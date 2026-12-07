@@ -22,6 +22,10 @@ pub struct WidgetPosStore {
     /// 层级模式："desktop"（紧贴桌面之上，默认）或 "topmost"（始终置顶）。
     #[serde(default)]
     pub z_mode: Option<String>,
+    /// 背景合成偏好："layered" 或 "acrylic"（右键菜单切换后落盘）。
+    /// 缺省 = 跟随宿主命令行（layered）。
+    #[serde(default)]
+    pub backdrop: Option<String>,
     /// v4 兼容字段（读旧档用；写出时省略）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fragment: Option<(i32, i32)>,
@@ -39,6 +43,19 @@ impl WidgetPosStore {
 
     pub fn set_z_mode(&mut self, m: ZMode) {
         self.z_mode = Some(m.key().to_string());
+    }
+
+    /// 用户显式选过的背景合成方式（右键菜单落盘）；None = 跟随宿主命令行。
+    pub fn backdrop(&self) -> Option<super::Backdrop> {
+        match self.backdrop.as_deref() {
+            Some("layered") => Some(super::Backdrop::Layered),
+            Some("acrylic") => Some(super::Backdrop::Acrylic),
+            _ => None,
+        }
+    }
+
+    pub fn set_backdrop(&mut self, b: super::Backdrop) {
+        self.backdrop = Some(b.key().to_string());
     }
 }
 

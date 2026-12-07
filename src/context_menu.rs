@@ -1,4 +1,4 @@
-//! 右键菜单：卡片上的弹出菜单（置顶切换 / 刷新 / 打开数据目录 / 退出）。
+//! 右键菜单：卡片上的弹出菜单（置顶切换 / 亚克力切换 / 刷新 / 打开数据目录 / 退出）。
 //!
 //! 菜单在 WndProc 的 WM_RBUTTONUP 里弹出（TrackPopupMenu 内部泵消息，
 //! 阻塞期间拖动等事件不受影响），选中项以 [`MenuCmd`] 存入静态队列，
@@ -19,6 +19,8 @@ use windows::core::PCWSTR;
 pub enum MenuCmd {
     /// 切换 置顶/跟随桌面。
     ToggleZMode,
+    /// 切换 layered/acrylic 背景（整进程重建卡片窗口）。
+    ToggleBackdrop,
     /// 立即重新读数据文件并重绘。
     Refresh,
     /// 打开数据文件所在目录。
@@ -37,18 +39,20 @@ pub fn take_cmds() -> Vec<MenuCmd> {
 
 /// 菜单资源 id（从 1 起）。
 const ID_TOGGLE_PIN: i32 = 1;
-const ID_REFRESH: i32 = 2;
-const ID_OPEN_DATA_DIR: i32 = 3;
-const ID_QUIT: i32 = 4;
+const ID_TOGGLE_BACKDROP: i32 = 2;
+const ID_REFRESH: i32 = 3;
+const ID_OPEN_DATA_DIR: i32 = 4;
+const ID_QUIT: i32 = 5;
 
 /// 在 (x, y) 屏幕坐标处弹出菜单并阻塞到用户选择/取消。
-pub fn popup(hwnd: HWND, x: i32, y: i32, z_mode_topmost: bool) {
+pub fn popup(hwnd: HWND, x: i32, y: i32, z_mode_topmost: bool, acrylic: bool) {
     let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
     let pin_label = if z_mode_topmost {
         wide("取消置顶（跟随桌面）\0")
     } else {
         wide("置顶显示\0")
     };
+    let backdrop_label = wide("亚克力背景（实验）\0");
     let refresh_label = wide("刷新数据\0");
     let open_label = wide("打开数据目录\0");
     let quit_label = wide("退出 GlassDeck\0");
@@ -71,6 +75,13 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, z_mode_topmost: bool) {
             0
         };
         add(menu, MF_STRING.0 | checked, ID_TOGGLE_PIN, &pin_label);
+        let acrylic_checked = if acrylic { MF_CHECKED.0 } else { 0 };
+        add(
+            menu,
+            MF_STRING.0 | acrylic_checked,
+            ID_TOGGLE_BACKDROP,
+            &backdrop_label,
+        );
         add(menu, MF_STRING.0, ID_REFRESH, &refresh_label);
         add(menu, MF_STRING.0, ID_OPEN_DATA_DIR, &open_label);
         // 分隔线：id=0、无文本
@@ -96,6 +107,7 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, z_mode_topmost: bool) {
         if picked > 0 {
             let cmd = match picked {
                 ID_TOGGLE_PIN => MenuCmd::ToggleZMode,
+                ID_TOGGLE_BACKDROP => MenuCmd::ToggleBackdrop,
                 ID_REFRESH => MenuCmd::Refresh,
                 ID_OPEN_DATA_DIR => MenuCmd::OpenDataDir,
                 ID_QUIT => MenuCmd::Quit,

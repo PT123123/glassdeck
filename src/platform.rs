@@ -351,6 +351,133 @@ pub fn zmode_topmost() -> bool {
     ZMODE_TOPMOST.load(Ordering::Relaxed)
 }
 
+/// 当前背景是否亚克力（右键菜单勾选态显示用）。引擎启动/切换时设置。
+static BACKDROP_ACRYLIC: AtomicBool = AtomicBool::new(false);
+
+pub fn set_backdrop_acrylic(on: bool) {
+    BACKDROP_ACRYLIC.store(on, Ordering::Relaxed);
+}
+
+pub fn backdrop_acrylic() -> bool {
+    BACKDROP_ACRYLIC.load(Ordering::Relaxed)
+}
+
+/// 新版本替代旧版本的优雅退役握手（ vigorhub/src/instance.rs 同款思路）：
+///
+/// 1. 枚举顶层窗口，找出类名为 `glassdeck_card`、归属进程 exe 与当前
+///    glassdeck.exe **路径不同**的旧版本组件进程；同路径不动（单实例
+///    互斥体本来就会拦住双开）；
+/// 2. 对它们 `PostMessageW(WM_CLOSE)`——WndProc 只置退出位，主循环正常
+///    收尾（窗口销毁、DirectComposition 目标释放），不是 TerminateProcess；
+/// 3. 每个旧进程最多等 5 秒确认真的退出，超时放弃（不硬杀）。
+///
+/// 必须在 `acquire_single_instance()` **之前**调用：旧实例还握着互斥体，
+/// 不先请走它，新版本会直接被单实例检查挡掉。
+pub fn retire_legacy_instances() {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{CloseHandle, LPARAM};
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    };
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(lparam.0 as *mut Vec<(HWND, u32)>) };
+        let mut buf = [0u16; 32];
+        let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+        if n <= 0 || String::from_utf16_lossy(&buf[..n as usize]) != WIDGET_CLASS_NAME {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != 0 {
+            out.push((hwnd, pid));
+        }
+        BOOL(1) // TRUE：继续枚举
+    }
+
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    let current = norm_path(&current.to_string_lossy());
+    let self_pid = unsafe { GetCurrentProcessId() };
+
+    let mut hits: Vec<(HWND, u32)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(collect),
+            LPARAM(&mut hits as *mut Vec<(HWND, u32)> as isize),
+        );
+    }
+
+    let mut pids: Vec<u32> = Vec::new();
+    for (hwnd, pid) in hits {
+        if pid == self_pid || pids.contains(&pid) {
+            continue;
+        }
+        if let Some(path) = process_image_path(pid) {
+            if norm_path(&path) != current {
+                // 路径不同 = 版本化目录里的旧版本；请它走干净退出链路
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                pids.push(pid);
+            }
+        }
+    }
+    if pids.is_empty() {
+        return;
+    }
+
+    for pid in pids {
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) };
+        let Ok(handle) = handle else {
+            continue; // 进程已经退出，或无权访问——都算收尾完成
+        };
+        // 最多 5 秒；宁可新实例晚点起，也不硬杀旧进程
+        let _ = unsafe { WaitForSingleObject(handle, 5000) };
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+    }
+
+    /// 读进程 exe 完整路径（失败一律 None，不猜测）。
+    fn process_image_path(pid: u32) -> Option<String> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+        let Ok(handle) = handle else {
+            return None;
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        };
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        if ok.is_ok() && len as usize <= buf.len() {
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        } else {
+            None
+        }
+    }
+
+    fn norm_path(p: &str) -> String {
+        let p = p.replace('/', "\\");
+        p.strip_prefix("\\\\?\\")
+            .unwrap_or(&p)
+            .to_ascii_lowercase()
+    }
+}
+
 /// 把取走的位置放回队列（引擎判定暂不落盘时用）。
 pub fn return_moved(items: Vec<(usize, (i32, i32))>) {
     MOVED.lock().unwrap().extend(items);
@@ -616,7 +743,7 @@ unsafe extern "system" fn widget_wndproc(
             // lparam 可能是 -1 = 键盘菜单键触发）。
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            super::context_menu::popup(hwnd, pt.x, pt.y, zmode_topmost());
+            super::context_menu::popup(hwnd, pt.x, pt.y, zmode_topmost(), backdrop_acrylic());
             LRESULT(0)
         }
         // 拦截非用户驱动的外部移动：① Win+D / 桌面动画期间一律拦

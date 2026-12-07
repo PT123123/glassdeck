@@ -72,5 +72,23 @@ pub enum Backdrop {
     Acrylic,
 }
 
+impl Backdrop {
+    /// 持久化用的键（widget_pos.json 的 `backdrop` 字段）。
+    pub fn key(self) -> &'static str {
+        match self {
+            Backdrop::Layered => "layered",
+            Backdrop::Acrylic => "acrylic",
+        }
+    }
+
+    /// 右键菜单切换。
+    pub fn toggled(self) -> Backdrop {
+        match self {
+            Backdrop::Layered => Backdrop::Acrylic,
+            Backdrop::Acrylic => Backdrop::Layered,
+        }
+    }
+}
+
 /// 全局运行配置（main 里设置一次，app/platform/persist 读取）。
 pub static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();

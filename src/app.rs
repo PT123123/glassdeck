@@ -76,7 +76,7 @@ impl CardBox {
 
 /// 为全部皮肤建卡片窗口 + 渲染目标。
 fn create_cards(
-    cfg: &Config,
+    backdrop: crate::Backdrop,
     gpu: Option<&Gpu>,
     atlas: &crate::glyph_atlas::GlyphAtlas,
     store: &crate::persist::WidgetPosStore,
@@ -94,12 +94,13 @@ fn create_cards(
         let s = platform::scale_at(pos.0, pos.1);
         let (w_log, h_log) = spec.size;
         let (w, h) = ((w_log * s).round() as i32, (h_log * s).round() as i32);
-        let Some(hwnd) = platform::create_card_window(index, spec.title, pos, w, h, cfg.backdrop)
+        let Some(hwnd) =
+            platform::create_card_window(index, spec.title, pos, w, h, backdrop)
         else {
             eprintln!("app: card {index} ({}) window create failed", spec.id);
             continue;
         };
-        let card = match cfg.backdrop {
+        let card = match backdrop {
             crate::Backdrop::Layered => {
                 gpu.and_then(|g| Card::new(g, index, hwnd, w, h).map(CardBox::Layered))
             }
@@ -134,6 +135,10 @@ fn render_all(
 pub fn run(cfg: &Config) {
     let _ = crate::CONFIG.set(cfg.clone());
 
+    // 新版本替代旧版本：先把旧版本组件进程（不同目录的 glassdeck.exe）
+    // 优雅请退，再去拿单实例互斥体——旧实例握着互斥体时不先请走它，
+    // 新版本会直接被单实例检查挡掉。
+    platform::retire_legacy_instances();
     if !platform::acquire_single_instance() {
         return;
     }
@@ -143,11 +148,15 @@ pub fn run(cfg: &Config) {
         eprintln!("app: glyph atlas load failed");
         return;
     };
-    let gpu: Option<Gpu> = match cfg.backdrop {
+    let store = load_pos_store();
+    // 背景方式：用户在右键菜单里选过（widget_pos.json 落盘）就用用户的，
+    // 否则跟随宿主命令行。
+    let mut backdrop = store.backdrop().unwrap_or(cfg.backdrop);
+    let mut gpu: Option<Gpu> = match backdrop {
         crate::Backdrop::Layered => Gpu::new(),
         crate::Backdrop::Acrylic => None,
     };
-    if cfg.backdrop == crate::Backdrop::Layered && gpu.is_none() {
+    if backdrop == crate::Backdrop::Layered && gpu.is_none() {
         eprintln!("app: GPU init failed");
         return;
     }
@@ -160,10 +169,10 @@ pub fn run(cfg: &Config) {
         eprintln!("app: no desktop anchor (Progman) found");
         return;
     };
-    let store = load_pos_store();
     let mut z_mode = store.z_mode();
     platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
-    let mut cards: Vec<CardBox> = create_cards(cfg, gpu.as_ref(), &atlas, &store);
+    platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
+    let mut cards: Vec<CardBox> = create_cards(backdrop, gpu.as_ref(), &atlas, &store);
     if cards.is_empty() {
         eprintln!("app: no card created");
         return;
@@ -181,7 +190,7 @@ pub fn run(cfg: &Config) {
             rc.top,
             rc.right,
             rc.bottom,
-            cfg.backdrop
+            backdrop
         );
     }
 
@@ -219,6 +228,37 @@ pub fn run(cfg: &Config) {
                     save_pos(&store);
                     platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
                     place_cards(&mut anchor, z_mode);
+                }
+                crate::context_menu::MenuCmd::ToggleBackdrop => {
+                    // layered ↔ acrylic：两种模式的窗口扩展样式（WS_EX_LAYERED
+                    // vs WS_EX_NOREDIRECTIONBITMAP）与渲染后端都不同，无法原地
+                    // 切换，只能整进程重建卡片窗口（同维护循环的重建路径）。
+                    backdrop = backdrop.toggled();
+                    let mut store = load_pos_store();
+                    store.set_backdrop(backdrop);
+                    save_pos(&store);
+                    platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
+                    cards.clear(); // 销毁旧窗口（Drop：DestroyWindow + 释放 DComp 目标）
+                    gpu = match backdrop {
+                        crate::Backdrop::Layered => Gpu::new(),
+                        crate::Backdrop::Acrylic => None,
+                    };
+                    if backdrop == crate::Backdrop::Layered && gpu.is_none() {
+                        // GPU 初始化失败（驱动/远程会话）：回退亚克力并保留选择
+                        eprintln!("app: GPU re-init failed, staying acrylic");
+                        backdrop = crate::Backdrop::Acrylic;
+                        platform::set_backdrop_acrylic(true);
+                    }
+                    let store = load_pos_store();
+                    let new_cards = create_cards(backdrop, gpu.as_ref(), &atlas, &store);
+                    if !new_cards.is_empty() {
+                        render_all(gpu.as_ref(), &atlas, &new_cards, &snapshot);
+                        for card in &new_cards {
+                            platform::show_window(card.hwnd());
+                        }
+                        place_cards(&mut anchor, z_mode);
+                    }
+                    cards = new_cards;
                 }
                 crate::context_menu::MenuCmd::Refresh => {
                     last_stamp = None; // 强制下一轮重读
@@ -339,7 +379,7 @@ pub fn run(cfg: &Config) {
             if platform::card_window_count() != skins::SKINS.len() {
                 cards.clear(); // 销毁旧窗口（Drop：DestroyWindow + 释放目标）
                 let store = load_pos_store();
-                let new_cards = create_cards(cfg, gpu.as_ref(), &atlas, &store);
+                let new_cards = create_cards(backdrop, gpu.as_ref(), &atlas, &store);
                 if !new_cards.is_empty() {
                     render_all(gpu.as_ref(), &atlas, &new_cards, &snapshot);
                     for card in &new_cards {
