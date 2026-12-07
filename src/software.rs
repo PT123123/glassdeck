@@ -1,0 +1,215 @@
+//! CPU 软件光栅：[`Canvas`] 契约的第二个实现（亚克力模式使用）。
+//!
+//! 与 GPU 版（`render::FrameD2D`）共用皮肤代码——这验证了 canvas 契约的
+//! 价值：换后端皮肤零改动。像素格式为预乘 BGRA（DirectComposition surface
+//! 的 Map 直接暴露同格式内存，就地混合）。
+//!
+//! 圆角用 SDF 覆盖率抗锯齿；文字复用构建期字形图集（`glyph_atlas`）。
+
+use crate::canvas::Canvas;
+use crate::glyph_atlas::GlyphAtlas;
+
+/// 画在一段预乘 BGRA 内存上的画布。
+pub struct SoftwareCanvas<'a> {
+    buf: &'a mut [u8],
+    w: usize,
+    h: usize,
+    atlas: &'a GlyphAtlas,
+    /// 96dpi 逻辑 → 物理像素的缩放（窗口 DPI / 96）。
+    scale: f32,
+}
+
+impl<'a> SoftwareCanvas<'a> {
+    pub fn new(
+        buf: &'a mut [u8],
+        w: usize,
+        h: usize,
+        atlas: &'a GlyphAtlas,
+        scale: f32,
+    ) -> SoftwareCanvas<'a> {
+        SoftwareCanvas {
+            buf,
+            w,
+            h,
+            atlas,
+            scale,
+        }
+    }
+
+    /// 清空为全透明（每帧第一步）。
+    pub fn clear(&mut self) {
+        for b in self.buf.iter_mut() {
+            *b = 0;
+        }
+    }
+
+    /// 圆角盒 SDF：返回该点到盒边界的带符号距离（盒内为负）。
+    /// `px/py` 为相对盒中心的坐标。标准 rounded-box SDF（iq 公式）。
+    fn sdf(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
+        let qx = px.abs() - (hw - r);
+        let qy = py.abs() - (hh - r);
+        let outside = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
+        let inside = qx.max(qy).min(0.0);
+        outside + inside - r
+    }
+}
+
+/// 预乘 alpha source-over：`out = src + dst * (1 - src_a)`。
+/// `rgba` 是非预乘输入，coverage 0..1。
+fn blend(buf: &mut [u8], i: usize, rgba: [u8; 4], cov: f32) {
+    if cov <= 0.0 {
+        return;
+    }
+    let a = rgba[3] as f32 / 255.0 * cov;
+    if a >= 1.0 {
+        // 全覆盖：直接写预乘色
+        buf[i] = (rgba[2] as u32 * rgba[3] as u32 / 255) as u8;
+        buf[i + 1] = (rgba[1] as u32 * rgba[3] as u32 / 255) as u8;
+        buf[i + 2] = (rgba[0] as u32 * rgba[3] as u32 / 255) as u8;
+        buf[i + 3] = rgba[3];
+        return;
+    }
+    let inv = 1.0 - a;
+    let dst_a = buf[i + 3] as f32 / 255.0;
+    let out_a = a + dst_a * inv;
+    for (ch, c) in [(0usize, 2usize), (1, 1), (2, 0)] {
+        // 预乘域 source-over：out = src_pm + dst_pm * (1 - src_a)
+        let src_c = rgba[c] as f32 / 255.0 * a; // 预乘
+        let dst_c = buf[i + ch] as f32 / 255.0; // 已是预乘
+        let v = (src_c + dst_c * inv).min(1.0);
+        buf[i + ch] = (v * 255.0) as u8;
+    }
+    buf[i + 3] = (out_a.min(1.0) * 255.0) as u8;
+}
+
+impl Canvas for SoftwareCanvas<'_> {
+    fn fill_rounded(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4]) {
+        if rgba[3] == 0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        // 逻辑坐标 → 物理像素
+        let (px, py) = (x * s, y * s);
+        let (pw, ph) = (w * s, h * s);
+        let pr = (r * s).min(pw / 2.0).min(ph / 2.0);
+        let (hw, hh) = (pw / 2.0, ph / 2.0);
+        let (cx, cy) = (px + hw, py + hh);
+        let x0 = px.max(0.0).floor() as usize;
+        let x1 = ((px + pw).ceil() as usize).min(self.w);
+        let y0 = py.max(0.0).floor() as usize;
+        let y1 = ((py + ph).ceil() as usize).min(self.h);
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                let d = Self::sdf(
+                    xx as f32 + 0.5 - cx,
+                    yy as f32 + 0.5 - cy,
+                    hw,
+                    hh,
+                    pr,
+                );
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    blend(self.buf, (yy * self.w + xx) * 4, rgba, cov);
+                }
+            }
+        }
+    }
+
+    fn stroke_rounded(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        rgba: [u8; 4],
+        width: f32,
+    ) {
+        if rgba[3] == 0 || w <= 0.0 || h <= 0.0 || width <= 0.0 {
+            return;
+        }
+        let s = self.scale;
+        let (px, py) = (x * s, y * s);
+        let (pw, ph) = (w * s, h * s);
+        let t = width * s; // 描边厚（物理）
+        let outer_r = (r * s).min(pw / 2.0).min(ph / 2.0);
+        let inner_r = (outer_r - t).max(0.0);
+        let (hw, hh) = (pw / 2.0, ph / 2.0);
+        let (cx, cy) = (px + hw, py + hh);
+        let x0 = px.max(0.0).floor() as usize;
+        let x1 = ((px + pw).ceil() as usize).min(self.w);
+        let y0 = py.max(0.0).floor() as usize;
+        let y1 = ((py + ph).ceil() as usize).min(self.h);
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                let d = Self::sdf(xx as f32 + 0.5 - cx, yy as f32 + 0.5 - cy, hw, hh, outer_r);
+                let d_in = Self::sdf(
+                    xx as f32 + 0.5 - cx,
+                    yy as f32 + 0.5 - cy,
+                    hw - t,
+                    hh - t,
+                    inner_r,
+                );
+                // 在外盒内且不在内盒内 = 描边带（各自 SDF 覆盖率近似）
+                let cov = ((0.5 - d).clamp(0.0, 1.0)) * ((0.5 + d_in).clamp(0.0, 1.0));
+                if cov > 0.0 {
+                    blend(self.buf, (yy * self.w + xx) * 4, rgba, cov);
+                }
+            }
+        }
+    }
+
+    fn text(&mut self, x: f32, y: f32, s: &str, size: f32, bold: bool, rgba: [u8; 4]) {
+        // 直接 blit 预栅格化字形（与 GPU 版同一图集）
+        self.atlas.blit(
+            self.buf,
+            self.w,
+            self.h,
+            x,
+            y,
+            s,
+            size,
+            bold,
+            rgba,
+            self.scale,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_sets_pixels_inside_and_clears_alpha() {
+        let atlas = GlyphAtlas::load().unwrap();
+        let mut buf = vec![0u8; 40 * 20 * 4];
+        let mut c = SoftwareCanvas::new(&mut buf, 40, 20, &atlas, 1.0);
+        c.clear();
+        c.fill_rounded(5.0, 5.0, 20.0, 10.0, 2.0, [255, 0, 0, 255]);
+        let center = (10 * 40 + 15) * 4; // 盒中心
+        assert_eq!(buf[center + 2], 255); // R
+        assert_eq!(buf[center + 3], 255); // A
+        let outside = (2 * 40 + 2) * 4;
+        assert_eq!(buf[outside + 3], 0);
+    }
+
+    #[test]
+    fn blend_premultiplied_source_over() {
+        let mut buf = vec![0u8; 4];
+        blend(&mut buf, 0, [255, 255, 255, 128], 1.0);
+        // src=白 alpha 0.5 → 预乘 B=G=R=128, A=128
+        assert_eq!(buf[0], 128);
+        assert_eq!(buf[3], 128);
+    }
+
+    #[test]
+    fn sdf_shape() {
+        // 盒 (10x6, r=2) 中心在原点：中心距离 -3，边界 0，外 3x 远为 +3
+        assert!((SoftwareCanvas::sdf(0.0, 0.0, 5.0, 3.0, 2.0) - (-3.0)).abs() < 1e-4);
+        assert!(SoftwareCanvas::sdf(5.0, 0.0, 5.0, 3.0, 2.0).abs() < 1e-4);
+        assert!(SoftwareCanvas::sdf(8.0, 0.0, 5.0, 3.0, 2.0) > 0.0);
+        // 直边部分
+        assert!(SoftwareCanvas::sdf(0.0, 3.0, 5.0, 3.0, 2.0).abs() < 1e-4);
+    }
+}

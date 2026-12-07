@@ -1,0 +1,76 @@
+//! GlassDeck：Windows 11 桌面组件框架。
+//!
+//! ## 分层架构
+//! ```text
+//!   app       引擎：进程生命周期、数据监视、卡片调度（不含皮肤内容）
+//!     │ 皮肤内容只通过 skins::SKINS 注册表进入引擎
+//!     ▼
+//!   skins     皮肤层：每块卡片的内容/视图模型，注册进 SKINS
+//!     │ 只依赖 canvas 契约 + theme 样式，不知道 Win32 / D2D 的存在
+//!     ▼
+//!   canvas    绘制契约：Canvas trait —— 皮肤可见的全部绘制 API（跨平台纯 Rust）
+//!   theme     样式层：调色板 / 圆角 / 字体 / 卡片外观原语
+//!     ▲                  ▲
+//!   render             software
+//!   （GPU 后端：         （CPU 软件光栅，
+//!   D3D11+D2D → 分层窗口） 亚克力模式使用）
+//!     ▲                  ▲
+//!   platform（Win32 平台层：窗口/消息/拖动/桌面 z 序/DPI/单实例/右键菜单）
+//!   dcomp（亚克力呈现：DirectComposition surface + DWM accent blur）
+//!
+//!   persist   位置持久化（按皮肤 id 存物理坐标，含 v4 迁移）
+//!   layout    数据层：解析宿主数据文件（纯 JSON 契约）→ 快照
+//!   timeutil  时间工具（与宿主 VigorHub 同口径）
+//!   glyph_atlas 构建期预栅格化字形图集的读取与 blit
+//! ```
+//!
+//! 与宿主程序（如 VigorHub）完全解耦：宿主拉起本进程并传 `--state` 数据
+//! 文件路径，框架自己读盘、渲染、拖动、持久化。
+
+#[cfg(windows)]
+pub mod app;
+#[cfg(windows)]
+pub mod context_menu;
+#[cfg(windows)]
+pub mod dcomp;
+#[cfg(windows)]
+pub mod glyph_atlas;
+#[cfg(windows)]
+pub mod platform;
+#[cfg(windows)]
+pub mod render;
+
+mod canvas;
+mod layout;
+mod persist;
+pub mod software;
+mod skins;
+mod theme;
+pub mod timeutil;
+
+/// 运行配置（命令行解析结果，见 `main.rs`）。
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// 宿主落盘的数据文件（如 VigorHub 的 state.json）。数据监视的对象。
+    pub state_path: std::path::PathBuf,
+    /// 位置持久化等本框架自己的文件目录。缺省 = state 文件所在目录
+    /// （复用宿主的数据目录，widget_pos.json 直接继承旧版存档）。
+    pub data_dir: std::path::PathBuf,
+    /// 背景合成方式：layered = 逐像素 alpha 分层窗口（默认，稳定）；
+    /// acrylic = DirectComposition + DWM accent 亚克力模糊（实验性）。
+    pub backdrop: Backdrop,
+    /// 宿主程序 exe 路径（卡片标题点击时启动/唤醒宿主）。可选。
+    pub host_exe: Option<std::path::PathBuf>,
+}
+
+/// 背景合成方式。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Backdrop {
+    /// 逐像素 alpha 分层窗口（默认路径，稳定）。
+    Layered,
+    /// DirectComposition + DWM accent 亚克力模糊（实验性）。
+    Acrylic,
+}
+
+/// 全局运行配置（main 里设置一次，app/platform/persist 读取）。
+pub static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();

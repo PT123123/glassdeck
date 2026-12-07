@@ -1,0 +1,63 @@
+[package]
+name = "glassdeck"
+version = "0.1.0"
+edition = "2021"
+description = "GlassDeck - Win11 桌面组件框架：桌面层卡片窗口、GPU/亚克力渲染、皮肤系统"
+default-run = "glassdeck"
+
+[lib]
+name = "glassdeck"
+path = "src/lib.rs"
+
+[[bin]]
+name = "glassdeck"
+path = "src/main.rs"
+
+# 构建期工具：把卡片用到的字形预栅格化成 alpha 图集（assets/glyph_atlas.bin）。
+# 运行时不加载 dwrite.dll / 字体文件，私有内存省 ~60MB。
+[[bin]]
+name = "gen_glyph_atlas"
+path = "src/bin/gen_glyph_atlas.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[target.'cfg(windows)'.dependencies]
+# 分层窗口（UpdateLayeredWindow 逐像素 alpha）+ GPU 光栅（D3D11 → D2D → 读回 → DIB）
+# + 亚克力模式（DirectComposition surface + DWM accent blur）
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }

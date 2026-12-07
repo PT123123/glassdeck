@@ -1,0 +1,22 @@
+# Rust 构建产物
+/target
+
+# 本应用运行时落盘的健康数据（含个人隐私，绝不入库）
+state.json
+*.state.json
+
+# WorkBuddy 项目内部数据（含本地笔记/路径，非源码）
+.workbuddy/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+*.rs.bk
+
+# 真机验证的原始 dump：含完整健康数据/设备标识，只留本地，绝不入库
+# （汇总数字与诊断输出在 docs/evidence/<日期>/ 根下，可以提交）
+docs/evidence/**/raw/
+
+# ZCode 本地会话/计划目录（非源码）
+.zcode/
