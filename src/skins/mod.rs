@@ -11,10 +11,13 @@
 //!    不需要改引擎代码。若需要新数据，先在 [`super::layout::WidgetSnapshot`]
 //!    里加数据源。
 //!
-//! 子模块清单：[`fragment`]（今日碎片）、[`sleep`]（昨晚睡眠）。
+//! 子模块清单：[`fragment`]（今日碎片）、[`sleep`]（昨晚睡眠）、
+//! [`stock`]（行情）、[`weather`]（天气）。
 
 mod fragment;
 mod sleep;
+mod stock;
+mod weather;
 
 use crate::canvas::Canvas;
 use crate::layout::WidgetSnapshot;
@@ -55,6 +58,22 @@ pub static SKINS: &[SkinSpec] = &[
         default_pos: (1880, 70),
         title_click_w: 90.0,
         draw: sleep::draw,
+    },
+    SkinSpec {
+        id: "weather",
+        title: "天气",
+        size: (200.0, 150.0),
+        default_pos: (1460, 70),
+        title_click_w: 40.0,
+        draw: weather::draw,
+    },
+    SkinSpec {
+        id: "stock",
+        title: "行情",
+        size: (220.0, 170.0),
+        default_pos: (1460, 260),
+        title_click_w: 40.0,
+        draw: stock::draw,
     },
 ];
 

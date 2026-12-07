@@ -67,7 +67,16 @@ const VERSION: u32 = 2;
 ///   `11h39分`、`23:10 → 07:00`、`2026-12-03`、`12-03`、`48 天`、`—`。
 fn charset() -> Vec<char> {
     let mut v: Vec<char> = (' '..='~').collect();
+    // fragment / sleep 两块卡的静态与动态文案（hm() / night_range() 等）
     v.extend("今日碎片昨晚睡眠近晚天起睡分—→：，。（）·／".chars());
+    // stock / weather 两块卡：静态标签 + 动态文案的全量词汇
+    // （天气文本来自 weather.rs 的 wmo_text()，标签来自两个 draw 函数）
+    v.extend("天气行情等待据…°体感湿风度速温今最高低℃↑↓晴大部朗云阴雾冻毛雨中暴雷阵夹雪雹浮尘沙强未知".chars());
+    // 默认城市（state.json 的 weather_city 改成别的城市后，图集里没有的
+    // 字会跳过不画——图集是构建期固定的，改城市后可把字加进这里重跑本工具）
+    v.extend("北京沪深广杭蓉宁苏津渝汉长郑岛连门波锡肥福昆尔滨莞佛南昌平合州深市".chars());
+    // 默认行情列表的名称（上证指数 / 深证成指 / 创业板指 / 沪深300）
+    v.extend("上证成创业板指A".chars());
     v.sort_unstable();
     v.dedup();
     v

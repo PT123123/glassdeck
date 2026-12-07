@@ -1,6 +1,6 @@
 [package]
 name = "glassdeck"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "GlassDeck - Win11 桌面组件框架：桌面层卡片窗口、GPU/亚克力渲染、皮肤系统"
 default-run = "glassdeck"

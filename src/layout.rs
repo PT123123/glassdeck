@@ -20,6 +20,8 @@ struct StateFile {
     sleeps: Vec<SleepNight>,
     usage: Vec<UsageRec>,
     screen_days: Vec<ScreenRec>,
+    weather: Option<WeatherNow>,
+    stocks: Vec<StockRec>,
 }
 
 /// 一晚睡眠（字段名与宿主 state.json 一致）。
@@ -54,6 +56,31 @@ struct ScreenRec {
     end_ms: i64,
 }
 
+/// 天气快照（宿主 vigorhub 每 30 分钟拉一次 Open-Meteo 写进 state.json）。
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct WeatherNow {
+    pub city: String,
+    /// 天气文本（如「多云」），宿主已由 WMO code 映射成中文。
+    pub text: String,
+    pub temp_c: f64,
+    pub feels_c: f64,
+    pub humidity: u8,
+    pub wind_kmh: f64,
+    pub hi_c: f64,
+    pub lo_c: f64,
+}
+
+/// 一条行情快照（宿主交易时段每 3 分钟拉一次腾讯行情）。
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct StockRec {
+    #[allow(dead_code)]
+    pub symbol: String,
+    pub name: String,
+    pub price: f64,
+    /// 涨跌幅 %（正=涨）。
+    pub change_pct: f64,
+}
+
 // ================================================================ 快照
 
 /// 皮肤可见的轻量快照。所有推导只依赖快照 + 本地时间。
@@ -64,6 +91,10 @@ pub struct WidgetSnapshot {
     pub usage_days: Vec<(i64, i64)>,
     /// 最近一段屏幕熄屏/手机闲置区间 (start_ms, end_ms)。
     pub screen_last: Option<(i64, i64)>,
+    /// 天气（宿主没拉到过 = None，皮肤渲染空态）。
+    pub weather: Option<WeatherNow>,
+    /// 行情列表（按宿主关注列表顺序）。
+    pub stocks: Vec<StockRec>,
     /// 抓快照时的 UTC 毫秒时间戳。
     pub now_millis: i64,
 }
@@ -108,6 +139,8 @@ fn grab(f: &StateFile) -> WidgetSnapshot {
         sleeps: f.sleeps.clone(),
         usage_days,
         screen_last,
+        weather: f.weather.clone(),
+        stocks: f.stocks.clone(),
         now_millis,
     }
 }

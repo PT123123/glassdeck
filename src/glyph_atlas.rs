@@ -275,11 +275,13 @@ mod tests {
     fn atlas_loads_and_covers_skin_text() {
         let a = GlyphAtlas::load().expect("atlas must parse");
         assert_eq!(a.fonts.len(), 12);
-        let text = "今日碎片昨晚睡眠近天起睡分—→0123456789h: -/";
+        let text = "今日碎片昨晚睡眠近天起睡分—→0123456789h: -/ \
+                    天气行情等待据…°体感湿度风今最高晴大朗云阴雾冻毛雨暴雷阵雪雹 \
+                    上证成创业板指A市";
         for &size in &[8.0, 9.0, 10.0, 11.0, 12.0, 30.0] {
             for bold in [false, true] {
                 let f = a.font(size, bold).unwrap();
-                for ch in text.chars() {
+                for ch in text.chars().filter(|c| !c.is_whitespace()) {
                     assert!(f.glyphs.contains_key(&ch), "missing {ch:?} at {size}/{bold}");
                 }
             }
