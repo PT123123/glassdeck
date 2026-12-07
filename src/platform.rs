@@ -241,7 +241,8 @@ pub fn create_card_window(
 ///
 /// 内容由 DirectComposition surface 提供（`dcomp` 模块），alpha 通道控制形状。
 pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
-    // accent policy 手工声明：结构稳定多年，且避免引入 Win32_UI_Controls 特性
+    // accent policy 手工声明：结构稳定多年。SetWindowCompositionAttribute 是
+    // 未公开 API（不在 user32.lib 的 import 表里），必须运行时 GetProcAddress。
     #[repr(C)]
     struct AccentPolicy {
         accent_state: u32,
@@ -255,11 +256,23 @@ pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
         pv_data: *mut core::ffi::c_void,
         cb_data: usize,
     }
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn SetWindowCompositionAttribute(hwnd: HWND, data: *mut CompositionAttribData) -> i32;
-    }
+    type SetWindowCompositionAttributeFn =
+        unsafe extern "system" fn(HWND, *mut CompositionAttribData) -> i32;
     unsafe {
+        let user32 = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
+            "user32\0".as_ptr() as *const u16,
+        );
+        let proc = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+            user32,
+            c"SetWindowCompositionAttribute".as_ptr() as *const u8,
+        )
+        .map(|p| unsafe {
+            std::mem::transmute::<usize, SetWindowCompositionAttributeFn>(p as usize)
+        });
+        let Some(set_attr) = proc else {
+            eprintln!("platform: SetWindowCompositionAttribute not found");
+            return;
+        };
         // tint：ABGR 预乘。低 alpha 深色玻璃，让 blur 有底色。
         let a = tint_rgba[3] as u32;
         let gradient = (a << 24)
@@ -277,7 +290,7 @@ pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
             pv_data: &mut policy as *mut _ as *mut core::ffi::c_void,
             cb_data: std::mem::size_of::<AccentPolicy>(),
         };
-        let ok = SetWindowCompositionAttribute(hwnd, &mut data);
+        let ok = set_attr(hwnd, &mut data);
         if ok == 0 {
             eprintln!("platform: accent acrylic not available");
         }
