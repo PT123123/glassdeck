@@ -19,6 +19,13 @@ pub trait Canvas {
     /// 预栅格化图集贴进 DIB，运行时不加载 DirectWrite）。
     fn text(&mut self, x: f32, y: f32, s: &str, size: f32, bold: bool, rgba: [u8; 4]);
 
+    /// 精确文字宽度（96dpi 逻辑像素），来自构建期字形图集的 advance。
+    /// 布局坐标已在编译期算好；运行时只有右对齐/居中的动态文字需要它。
+    fn text_width(&self, s: &str, size: f32, bold: bool) -> f32;
+
+    /// 本帧的显示缩放（物理像素 / 96）。用于选编译期布局档位。
+    fn scale(&self) -> f32;
+
     /// 折线描边（≥2 个点；两点即直线）。走势线 / 分隔线用。
     fn stroke_polyline(&mut self, pts: &[(f32, f32)], rgba: [u8; 4], width: f32);
 

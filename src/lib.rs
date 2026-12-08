@@ -42,8 +42,10 @@ pub mod platform;
 pub mod render;
 
 mod canvas;
+mod design;
 mod layout;
 mod persist;
+mod precomp;
 mod skins;
 pub mod software;
 mod theme;

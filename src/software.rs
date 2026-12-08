@@ -160,6 +160,14 @@ impl Canvas for SoftwareCanvas<'_> {
         );
     }
 
+    fn text_width(&self, s: &str, size: f32, bold: bool) -> f32 {
+        self.atlas.text_width(s, size, bold)
+    }
+
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+
     fn stroke_polyline(&mut self, pts: &[(f32, f32)], rgba: [u8; 4], width: f32) {
         if rgba[3] == 0 || pts.len() < 2 {
             return;

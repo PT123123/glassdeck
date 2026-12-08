@@ -3,18 +3,16 @@
 //! 内容层——只依赖 [`super::super::canvas::Canvas`] 契约与 [`super::super::theme`]
 //! 样式常量，不知道窗口 / Win32 / D2D 的存在。
 
+use super::draw_text;
 use crate::canvas::Canvas;
+use crate::design::{rects::sleep as R, slots::sleep as S};
+use crate::layout::SleepNight;
 use crate::layout::WidgetSnapshot;
 use crate::theme::{self, STAGE_DEEP, STAGE_LIGHT, STAGE_REM};
-use super::right_x;
-use crate::layout::SleepNight;
 use crate::timeutil::{epoch_day_to_date, epoch_day_to_iso};
 
-// ================================================================ 几何
+// ================================================================ 几何（只保留与数据相关的比例常量）
 
-const SLEEP_RIGHT: f32 = 342.0;
-const BAR_X: f32 = 18.0;
-const BAR_Y: f32 = 120.0;
 const BAR_W: f32 = 300.0;
 const ROW_BAR_W: f32 = 96.0;
 const ROW_CAP_MIN: i64 = 600;
@@ -153,55 +151,47 @@ pub fn sleep_view(snap: &WidgetSnapshot) -> SleepView {
 
 // ================================================================ 绘制
 
-pub fn draw(f: &mut dyn Canvas, snap: &WidgetSnapshot, size: (f32, f32)) {
+pub fn draw(f: &mut dyn Canvas, snap: &WidgetSnapshot, _size: (f32, f32)) {
     let v = sleep_view(snap);
-    let (w, h) = size;
-    theme::card_chrome(f, w, h);
-    f.text(18.0, 11.0, "昨晚睡眠", 12.0, true, theme::TEXT_BRIGHT);
-    f.text(
-        right_x(&v.range_label, 9.0, SLEEP_RIGHT),
-        14.0,
-        &v.range_label,
-        9.0,
-        false,
-        theme::TEXT_BODY,
-    );
-    f.text(18.0, 34.0, &v.total_label, 30.0, true, STAGE_REM);
-    f.text(
-        right_x(&v.date_label, 9.0, SLEEP_RIGHT),
-        88.0,
-        &v.date_label,
-        9.0,
-        false,
-        theme::TEXT_DIM,
-    );
-    f.fill_rounded(BAR_X, BAR_Y, v.deep_w, 10.0, 5.0, STAGE_DEEP);
-    f.fill_rounded(BAR_X + v.deep_w, BAR_Y, v.light_w, 10.0, 5.0, STAGE_LIGHT);
+    let l = &crate::precomp::SLEEP[crate::precomp::tier(f.scale())];
+    theme::card_chrome(f, l.w, l.h);
+
+    draw_text(f, l.texts[S::TITLE], "昨晚睡眠", theme::TEXT_BRIGHT);
+    draw_text(f, l.texts[S::RANGE], &v.range_label, theme::TEXT_BODY);
+    draw_text(f, l.texts[S::TOTAL], &v.total_label, STAGE_REM);
+    draw_text(f, l.texts[S::DATE], &v.date_label, theme::TEXT_DIM);
+
+    let bar = l.rects[R::STAGE_BAR];
+    let r = bar.h / 2.0;
+    f.fill_rounded(bar.x, bar.y, v.deep_w, bar.h, r, STAGE_DEEP);
+    f.fill_rounded(bar.x + v.deep_w, bar.y, v.light_w, bar.h, r, STAGE_LIGHT);
     f.fill_rounded(
-        BAR_X + v.deep_w + v.light_w,
-        BAR_Y,
+        bar.x + v.deep_w + v.light_w,
+        bar.y,
         v.rem_w,
-        10.0,
-        5.0,
+        bar.h,
+        r,
         STAGE_REM,
     );
-    f.text(18.0, 140.0, &v.deep_label, 10.0, true, STAGE_DEEP);
-    f.text(124.0, 140.0, &v.light_label, 10.0, true, STAGE_LIGHT);
-    f.text(230.0, 140.0, &v.rem_label, 10.0, true, STAGE_REM);
-    f.text(18.0, 168.0, "近 3 晚", 9.0, false, theme::TEXT_DIM);
+    draw_text(f, l.texts[S::DEEP], &v.deep_label, STAGE_DEEP);
+    draw_text(f, l.texts[S::LIGHT], &v.light_label, STAGE_LIGHT);
+    draw_text(f, l.texts[S::REM], &v.rem_label, STAGE_REM);
+    draw_text(f, l.texts[S::RECENT], "近 3 晚", theme::TEXT_DIM);
+
     for (i, row) in v.rows.iter().enumerate() {
-        let y = 192.0 + 24.0 * i as f32;
-        f.text(18.0, y, &row.date, 9.0, false, theme::TEXT_BODY);
-        f.fill_rounded(62.0, y + 6.0, row.bar_w, 7.0, 3.0, STAGE_DEEP);
-        f.text(166.0, y, &row.hours, 10.0, true, theme::TEXT_BRIGHT);
-        f.text(
-            right_x(&row.range, 8.0, SLEEP_RIGHT),
-            y,
-            &row.range,
-            8.0,
-            false,
-            theme::TEXT_BODY,
+        let base = S::ROW0 + 3 * i;
+        draw_text(f, l.texts[base], &row.date, theme::TEXT_BODY);
+        let track = l.rects[R::ROW_BAR0 + i];
+        f.fill_rounded(
+            track.x,
+            track.y,
+            row.bar_w,
+            track.h,
+            track.h / 2.0,
+            STAGE_DEEP,
         );
+        draw_text(f, l.texts[base + 1], &row.hours, theme::TEXT_BRIGHT);
+        draw_text(f, l.texts[base + 2], &row.range, theme::TEXT_BODY);
     }
 }
 

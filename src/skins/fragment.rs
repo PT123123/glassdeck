@@ -3,17 +3,11 @@
 //! 内容层——只依赖 [`super::super::canvas::Canvas`] 契约与 [`super::super::theme`]
 //! 样式常量，不知道窗口 / Win32 / D2D 的存在。
 
+use super::{draw_text, local_hhmm};
 use crate::canvas::Canvas;
+use crate::design::slots::fragment as S;
 use crate::layout::WidgetSnapshot;
 use crate::theme::{self, HEAT_COLORS};
-use super::{local_hhmm, right_x};
-
-// ================================================================ 几何（与皮肤 .ini 一一对应）
-
-const FRAG_RIGHT: f32 = 206.0;
-const CELL0: (f32, f32) = (26.0, 45.0);
-const CELL_STEP: f32 = 21.0;
-const CELL_SIZE: f32 = 20.0;
 
 // ================================================================ 视图模型
 
@@ -28,13 +22,6 @@ pub struct FragmentView {
     pub sleep_line: String,
     /// 恰 56 项：idx = col*7 + row（列=周 从旧到新，行=周一到周日）。
     pub cells: [[u8; 4]; 56],
-}
-
-/// 第 idx 格的左上角坐标。
-pub fn cell_xy(idx: usize) -> (f32, f32) {
-    let col = (idx / 7) as f32;
-    let row = (idx % 7) as f32;
-    (CELL0.0 + col * CELL_STEP, CELL0.1 + row * CELL_STEP)
 }
 
 /// 活跃秒数 → 热力级别（相对峰值 6 级，阈值同桥接脚本）。
@@ -91,25 +78,20 @@ pub fn fragment_view(snap: &WidgetSnapshot) -> FragmentView {
 
 // ================================================================ 绘制
 
-pub fn draw(f: &mut dyn Canvas, snap: &WidgetSnapshot, size: (f32, f32)) {
+pub fn draw(f: &mut dyn Canvas, snap: &WidgetSnapshot, _size: (f32, f32)) {
     let v = fragment_view(snap);
-    let (w, h) = size;
-    theme::card_chrome(f, w, h);
-    f.text(14.0, 7.0, "今日碎片", 11.0, true, theme::TEXT_BRIGHT);
-    f.text(
-        right_x(&v.updated, 8.0, FRAG_RIGHT),
-        9.0,
-        &v.updated,
-        8.0,
-        false,
-        theme::TEXT_DIM,
-    );
-    f.text(14.0, 27.0, &v.days_label, 8.0, false, theme::TEXT_BODY);
+    // 编译期静态表：按显示器缩放选档位，之后只查表。
+    let l = &crate::precomp::FRAGMENT[crate::precomp::tier(f.scale())];
+    theme::card_chrome(f, l.w, l.h);
+    draw_text(f, l.texts[S::TITLE], "今日碎片", theme::TEXT_BRIGHT);
+    draw_text(f, l.texts[S::UPDATED], &v.updated, theme::TEXT_DIM);
+    draw_text(f, l.texts[S::DAYS], &v.days_label, theme::TEXT_BODY);
+    let cell = l.cell_size;
     for (i, rgba) in v.cells.iter().enumerate() {
-        let (x, y) = cell_xy(i);
-        f.fill_rounded(x, y, CELL_SIZE, CELL_SIZE, 3.0, *rgba);
+        let (x, y) = l.points[i];
+        f.fill_rounded(x, y, cell, cell, 3.0, *rgba);
     }
-    f.text(14.0, 191.0, &v.sleep_line, 9.0, false, theme::STAGE_REM);
+    draw_text(f, l.texts[S::FOOT], &v.sleep_line, theme::STAGE_REM);
 }
 
 // ================================================================ 测试
@@ -144,11 +126,19 @@ mod tests {
         // 右下角 (col=7,row=6) = 今天；其上方一行（row=5）= 昨天
         assert_eq!(cells[7 * 7 + 6], HEAT_COLORS[5]); // 今天 = 峰值
         assert_eq!(cells[7 * 7 + 5], HEAT_COLORS[heat_level(500, 1000)]); // 昨天 0.5 → 4 级
-        // 最左列（col=0）全是 8 周前，无数据 → 0 级
+                                                                          // 最左列（col=0）全是 8 周前，无数据 → 0 级
         assert_eq!(cells[0], HEAT_COLORS[0]);
-        // idx 布局：列 = idx/7，行 = idx%7（与皮肤 F00..F55 的 x/y 一致）
-        let (x, y) = cell_xy(55);
-        assert_eq!((x, y), (26.0 + 7.0 * 21.0, 45.0 + 6.0 * 21.0));
+    }
+
+    #[test]
+    fn compiled_cells_are_compact_and_inside_card() {
+        let l = &crate::precomp::FRAGMENT[0];
+        assert_eq!(l.points.len(), 56);
+        assert!(l.cell_size <= 15.5, "cell too big: {}", l.cell_size);
+        for &(x, y) in l.points {
+            assert!(x >= 0.0 && y >= 0.0);
+            assert!(x + l.cell_size <= l.w + 0.01 && y + l.cell_size <= l.h + 0.01);
+        }
     }
 
     #[test]

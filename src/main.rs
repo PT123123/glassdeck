@@ -26,8 +26,8 @@ fn main() {
 }
 
 fn parse_args() -> Result<glassdeck::Config, String> {
-    use std::path::PathBuf;
     use glassdeck::{Backdrop, Config};
+    use std::path::PathBuf;
 
     let mut state_path = None;
     let mut data_dir = None;

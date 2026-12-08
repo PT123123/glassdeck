@@ -91,35 +91,26 @@ pub fn local_hhmm(ms: i64) -> String {
     format!("{:02}:{:02}", tod / 3600, tod % 3600 / 60)
 }
 
-/// 估算文本宽度：CJK / 全角 ≈ 1.0em，其余 ≈ 0.55em。
-/// D2D 文本没有 align 字段，右对齐只能自己算起点 x。
-pub fn text_est_width(text: &str, font_size: f32) -> f32 {
-    let em: f32 = text
-        .chars()
-        .map(|ch| {
-            let c = ch as u32;
-            // CJK 统一表意、CJK 标点、全角形式
-            let wide = (0x2E80..=0x9FFF).contains(&c)
-                || (0x3000..=0x303F).contains(&c)
-                || (0xFF00..=0xFFEF).contains(&c);
-            if wide {
-                1.0
-            } else {
-                0.55
-            }
-        })
-        .sum();
-    em * font_size
-}
-
-/// 右对齐文本的起点 x：右边缘 - 估宽。
-pub fn right_x(text: &str, font_size: f32, right_edge: f32) -> f32 {
-    right_edge - text_est_width(text, font_size)
-}
-
-/// 居中文本的起点 x。
-pub fn center_x(text: &str, font_size: f32, center: f32) -> f32 {
-    center - text_est_width(text, font_size) / 2.0
+/// 按编译期槽位画一行文字。
+///
+/// 槽位宽度是构建期用真实字形量出的最坏情况宽度，并已断言不与邻居重叠；
+/// 运行时只有右对齐/居中的**动态**文字需要在槽内平移（宽度来自图集
+/// advance，不再是估算）。
+pub fn draw_text(f: &mut dyn Canvas, b: crate::design::TextBox, s: &str, rgba: [u8; 4]) {
+    if s.is_empty() {
+        return;
+    }
+    use crate::design::Align;
+    let width = match b.align {
+        Align::Left => 0.0,
+        Align::Center | Align::Right => f.text_width(s, b.size, b.bold),
+    };
+    let x = match b.align {
+        Align::Left => b.x,
+        Align::Center => b.x + (b.w - width) * 0.5,
+        Align::Right => b.x + b.w - width,
+    };
+    f.text(x, b.y, s, b.size, b.bold, rgba);
 }
 
 // ================================================================ 测试
@@ -152,9 +143,12 @@ mod tests {
     }
 
     #[test]
-    fn text_width_and_right_align() {
-        assert!((text_est_width("ABC", 10.0) - 16.5).abs() < 1e-4);
-        assert!((text_est_width("今日碎片", 11.0) - 44.0).abs() < 1e-4);
-        assert!((right_x("20:45", 8.0, 206.0) - (206.0 - 8.0 * 0.55 * 5.0)).abs() < 1e-4);
+    fn skin_sizes_match_compiled_layout() {
+        // 注册表尺寸必须与设计稿一致：窗口按 spec.size 建，布局表按同一尺寸算。
+        for (i, spec) in SKINS.iter().enumerate() {
+            let (id, w, h) = crate::design::CARD_SIZES[i];
+            assert_eq!(spec.id, id);
+            assert_eq!(spec.size, (w, h), "{} size drifted", spec.id);
+        }
     }
 }

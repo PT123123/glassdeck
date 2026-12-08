@@ -4,24 +4,14 @@
 //! 开高低 + 港股交易时段状态 + 相对刷新时间。数据来自 [`crate::feed`]
 //! （东方财富 API，卡片自抓，滚轮切分时/日K，右键菜单换股票）。
 //!
-//! 布局坐标抄自 `mine/Stock_0700_走势_乱码修复版.ini`，颜色抄自其 Variables。
+//! 布局坐标在 `design::stock()` 设计稿里（对齐原 `Stock_0700_走势_乱码修复版.ini`），
+//! 构建期求解成静态表；颜色抄自其 Variables。
 
-use super::right_x;
+use super::draw_text;
 use crate::canvas::Canvas;
+use crate::design::{rects::stock as R, slots::stock as S, Rect};
 use crate::feed::{market_key, TrendMode};
 use crate::theme;
-
-/// 卡内布局（96dpi 逻辑像素，与 ini 的 Meter 坐标一致）。
-const PAD: f32 = 14.0;
-const RIGHT: f32 = 236.0;
-const PRICE_Y: f32 = 28.0;
-const CHANGE_Y: f32 = 64.0;
-const CHART_X: f32 = 12.0;
-const CHART_Y: f32 = 82.0;
-const CHART_W: f32 = 226.0;
-const CHART_H: f32 = 44.0;
-const OHLC_Y: f32 = 130.0;
-const FOOT_Y: f32 = 146.0;
 
 /// 涨跌幅 → 颜色（涨红 / 跌绿 / 平灰，ini: UpColor/DownColor/FlatColor）。
 pub fn trend_color(pct: Option<f64>) -> [u8; 4] {
@@ -55,8 +45,12 @@ pub fn mode_label(mode: TrendMode, limit: usize) -> String {
 }
 
 /// 走势点 → 卡片绝对坐标（含 prev_close 参与定标 + 15% 留白，Lua Redraw 同款）。
-/// 返回 `(points, baseline_y)`；点数 <2 时返回 None。
-pub fn chart_points(vals: &[f64], prev_close: Option<f64>) -> Option<(Vec<(f32, f32)>, f32)> {
+/// `chart` 是编译期布局表里的图表矩形。返回 `(points, baseline_y)`；点数 <2 时 None。
+pub fn chart_points(
+    vals: &[f64],
+    prev_close: Option<f64>,
+    chart: Rect,
+) -> Option<(Vec<(f32, f32)>, f32)> {
     let pts = crate::feed::sample_series(vals, 80);
     if pts.len() < 2 {
         return None;
@@ -86,35 +80,35 @@ pub fn chart_points(vals: &[f64], prev_close: Option<f64>) -> Option<(Vec<(f32, 
     let span = (hi - lo).max(1e-9);
     let n = pts.len();
     let map = |v: f64| -> f32 {
-        let y = CHART_H - ((v - lo) / span) as f32 * CHART_H;
-        y.clamp(0.0, CHART_H)
+        let y = chart.h - ((v - lo) / span) as f32 * chart.h;
+        y.clamp(0.0, chart.h)
     };
     let points: Vec<(f32, f32)> = pts
         .iter()
         .enumerate()
         .map(|(i, v)| {
             (
-                CHART_X + (i as f32) / (n - 1) as f32 * CHART_W,
-                CHART_Y + map(*v),
+                chart.x + (i as f32) / (n - 1) as f32 * chart.w,
+                chart.y + map(*v),
             )
         })
         .collect();
     let baseline = prev_close
         .filter(|p| *p > 0.0)
-        .map(|p| CHART_Y + map(p))
-        .unwrap_or_else(|| pts.first().map(|v| CHART_Y + map(*v)).unwrap_or(CHART_Y));
+        .map(|p| chart.y + map(p))
+        .unwrap_or_else(|| pts.first().map(|v| chart.y + map(*v)).unwrap_or(chart.y));
     Some((points, baseline))
 }
 
-pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f32, f32)) {
-    let (w, h) = size;
+pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, _size: (f32, f32)) {
+    let l = &crate::precomp::STOCK[crate::precomp::tier(f.scale())];
     // 玻璃底（ini: CardFill=246,250,255,42 / CardStroke=255,255,255,110）
-    f.fill_rounded(0.0, 0.0, w, h, theme::CARD_RADIUS, theme::STOCK_CARD_BG);
+    f.fill_rounded(0.0, 0.0, l.w, l.h, theme::CARD_RADIUS, theme::STOCK_CARD_BG);
     f.stroke_rounded(
         0.5,
         0.5,
-        w - 1.0,
-        h - 1.0,
+        l.w - 1.0,
+        l.h - 1.0,
         theme::CARD_RADIUS,
         theme::STOCK_CARD_BORDER,
         1.0,
@@ -122,15 +116,16 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
 
     let card = crate::feed::stock();
     let Some(card) = card else {
-        f.text(PAD, 9.0, "行情", 11.0, true, theme::RAIN_WHITE);
-        f.text(PAD, 40.0, "连接中…", 12.0, false, theme::RAIN_DIM);
+        draw_text(f, l.texts[S::HEADER], "行情", theme::RAIN_WHITE);
+        draw_text(f, l.texts[S::CHANGE], "连接中…", theme::RAIN_DIM);
         return;
     };
     let c = trend_color(card.pct);
+    let chart = l.rects[R::CHART];
 
     // 第 1 行：名称 / 交易状态
     let header = format!("{}  {}", card.name, card.code);
-    f.text(PAD, 9.0, &header, 11.0, true, theme::RAIN_WHITE);
+    draw_text(f, l.texts[S::HEADER], &header, theme::RAIN_WHITE);
     let now = crate::feed::now_secs();
     let (status, status_color) = match market_key(now) {
         "PRE" => ("盘前", theme::RAIN_DIM),
@@ -138,18 +133,11 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
         "LUNCH" => ("午休", theme::RAIN_DIM),
         _ => ("已收盘", theme::RAIN_DIM),
     };
-    f.text(
-        right_x(status, 9.0, RIGHT),
-        10.0,
-        status,
-        9.0,
-        false,
-        status_color,
-    );
+    draw_text(f, l.texts[S::STATUS], status, status_color);
 
     // 第 2 行：大字现价（Rainmeter 的 Lua 会把价格也染成涨跌色）
     let price = format!("{} {}", card.currency, fmt2(card.price));
-    f.text(PAD, PRICE_Y, &price, 24.0, true, c);
+    draw_text(f, l.texts[S::PRICE], &price, c);
 
     // 第 3 行：涨跌额 + 涨跌幅
     let change = match (card.chg, card.pct) {
@@ -157,30 +145,30 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
         (_, Some(p)) => format!("{p:+.2}%"),
         _ => "连接中".into(),
     };
-    f.text(PAD, CHANGE_Y, &change, 11.0, true, c);
+    draw_text(f, l.texts[S::CHANGE], &change, c);
 
     // 走势线 + 渐变填充 + 昨收基线
-    match chart_points(&card.trend, card.prev_close) {
+    match chart_points(&card.trend, card.prev_close, chart) {
         Some((points, baseline)) => {
             f.fill_area_gradient(
                 &points,
-                CHART_Y + CHART_H,
+                chart.y + chart.h,
                 with_alpha(c, 75),
                 with_alpha(c, 0),
             );
             f.stroke_polyline(&points, with_alpha(c, 240), 1.6);
             // 昨收基线（Lua：白 75 alpha，0.7 宽）
             f.stroke_polyline(
-                &[(CHART_X, baseline), (CHART_X + CHART_W, baseline)],
+                &[(chart.x, baseline), (chart.x + chart.w, baseline)],
                 [255, 255, 255, 75],
                 0.7,
             );
         }
         None => {
             // 空态：中间一条暗线（Lua 同款）
-            let mid = CHART_Y + CHART_H / 2.0;
+            let mid = chart.y + chart.h / 2.0;
             f.stroke_polyline(
-                &[(CHART_X, mid), (CHART_X + CHART_W, mid)],
+                &[(chart.x, mid), (chart.x + chart.w, mid)],
                 with_alpha(theme::STOCK_FLAT, 90),
                 1.0,
             );
@@ -194,21 +182,14 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
         fmt2(card.high),
         fmt2(card.low)
     );
-    f.text(PAD, OHLC_Y, &ohlc, 9.0, false, theme::RAIN_DIM);
+    draw_text(f, l.texts[S::OHLC], &ohlc, theme::RAIN_DIM);
 
     // 第 5 行：模式（左，粉） / 刷新时间（右）
     let label = mode_label(card.mode, card.limit);
-    f.text(PAD, FOOT_Y, &label, 9.0, false, theme::RAIN_PINK);
+    draw_text(f, l.texts[S::MODE], &label, theme::RAIN_PINK);
     let age = refresh_age_text(now * 1000 - card.fetched_ms);
     let foot = format!("{age}刷新");
-    f.text(
-        right_x(&foot, 9.0, RIGHT),
-        FOOT_Y,
-        &foot,
-        9.0,
-        false,
-        theme::RAIN_DIM,
-    );
+    draw_text(f, l.texts[S::AGE], &foot, theme::RAIN_DIM);
 }
 
 /// 价格统一两位小数；None → `--`。
@@ -254,15 +235,25 @@ mod tests {
 
     #[test]
     fn chart_maps_price_to_pixels() {
+        let chart = crate::precomp::STOCK[0].rects[R::CHART];
         // 两点：424 → 底部，428 → 顶部；prev=426 居中
-        let (pts, base) = chart_points(&[424.0, 428.0], Some(426.0)).unwrap();
+        let (pts, base) = chart_points(&[424.0, 428.0], Some(426.0), chart).unwrap();
         assert_eq!(pts.len(), 2);
-        assert!((pts[0].0 - CHART_X).abs() < 1e-4);
-        assert!((pts[1].0 - (CHART_X + CHART_W)).abs() < 1e-4);
+        assert!((pts[0].0 - chart.x).abs() < 1e-4);
+        assert!((pts[1].0 - (chart.x + chart.w)).abs() < 1e-4);
         assert!(pts[0].1 > pts[1].1, "price up → y down");
         // 426 恰在 424..428 中点 → 基线在图中间
-        assert!((base - (CHART_Y + CHART_H / 2.0)).abs() < 0.6);
+        assert!((base - (chart.y + chart.h / 2.0)).abs() < 0.6);
         // 单点画不了
-        assert!(chart_points(&[424.0], None).is_none());
+        assert!(chart_points(&[424.0], None, chart).is_none());
+    }
+
+    #[test]
+    fn compiled_chart_rect_matches_design() {
+        let chart = crate::precomp::STOCK[0].rects[R::CHART];
+        assert_eq!(
+            (chart.x, chart.y, chart.w, chart.h),
+            (12.0, 82.0, 226.0, 44.0)
+        );
     }
 }

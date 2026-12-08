@@ -269,6 +269,8 @@ impl Card {
                 let mut frame = FrameD2D {
                     ctx: &gpu.d2d_ctx,
                     texts: &texts,
+                    atlas: &gpu.atlas,
+                    scale: dpi / 96.0,
                 };
                 draw(&mut frame);
             }
@@ -363,6 +365,8 @@ struct QueuedText {
 pub struct FrameD2D<'a> {
     ctx: &'a ID2D1DeviceContext,
     texts: &'a RefCell<Vec<QueuedText>>,
+    atlas: &'a GlyphAtlas,
+    scale: f32,
 }
 
 impl Canvas for FrameD2D<'_> {
@@ -428,6 +432,14 @@ impl Canvas for FrameD2D<'_> {
             bold,
             rgba,
         });
+    }
+
+    fn text_width(&self, s: &str, size: f32, bold: bool) -> f32 {
+        self.atlas.text_width(s, size, bold)
+    }
+
+    fn scale(&self) -> f32 {
+        self.scale
     }
 
     fn stroke_polyline(&mut self, pts: &[(f32, f32)], rgba: [u8; 4], width: f32) {

@@ -4,33 +4,14 @@
 //! 湿度/雨量/风向/日出/日落/UV 信息格 + 未来 2 小时降水柱状图。
 //! 数据来自 [`crate::feed`]（Open-Meteo，卡片自抓）。
 //!
-//! 布局坐标抄自 `mine_monitor/Weather/WeatherDetailed.ini`；
-//! WMO 短语/图标映射抄自其 MeasurePhrase / MeasureIcon Substitute。
+//! 布局坐标在 `design::weather()` 设计稿里（对齐原 `WeatherDetailed.ini`），
+//! 构建期求解成静态表；WMO 短语/图标映射抄自其 MeasurePhrase / MeasureIcon Substitute。
 
-use super::{center_x, right_x};
+use super::draw_text;
 use crate::canvas::Canvas;
+use crate::design::{rects::weather as R, slots::weather as S};
 use crate::feed::{nice_ceiling, wind_dir_label};
 use crate::theme;
-
-/// 卡内布局（96dpi 逻辑像素，与 ini 的 Meter 坐标一致）。
-const RIGHT: f32 = 304.0;
-const SEP1: f32 = 92.0;
-const SEP2: f32 = 192.0;
-const SEP3: f32 = 254.0;
-/// 三日预报行的 y（表头 98）。
-const FC_ROWS: [f32; 3] = [116.0, 142.0, 168.0];
-/// 量条的 y（行文字下方 15px）。
-const GAUGE_ROWS: [f32; 3] = [131.0, 157.0, 183.0];
-const GAUGE_LEFT: f32 = 272.0;
-const GAUGE_W: f32 = 32.0;
-const GAUGE_H: f32 = 3.0;
-/// 信息格三行的 y。
-const INFO_ROWS: [f32; 3] = [200.0, 217.0, 234.0];
-/// 降水图：8 槽中心 x（34 起步 36 间距）、基线 330、最高 294。
-const SLOT_CX: [f32; 8] = [34.0, 70.0, 106.0, 142.0, 178.0, 214.0, 250.0, 286.0];
-const BAR_W: f32 = 18.0;
-const CHART_BASE: f32 = 330.0;
-const CHART_TOP: f32 = 294.0;
 
 /// WMO code → 中文短语（ini: MeasurePhrase Substitute）。
 pub fn wmo_phrase(code: i64) -> &'static str {
@@ -97,124 +78,89 @@ fn temp_label(c: Option<f64>) -> String {
     }
 }
 
-pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f32, f32)) {
-    let (w, h) = size;
+pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, _size: (f32, f32)) {
+    let l = &crate::precomp::WEATHER[crate::precomp::tier(f.scale())];
     // 深色玻璃底（ini: CardFill=12,18,28,0 是给 FrostedGlass 亚克力留的透明；
     // layered 模式没有系统模糊，theme::WX_CARD_BG 提了 alpha 保证可读）
-    f.fill_rounded(0.0, 0.0, w, h, theme::CARD_RADIUS, theme::WX_CARD_BG);
+    f.fill_rounded(0.0, 0.0, l.w, l.h, theme::CARD_RADIUS, theme::WX_CARD_BG);
     f.stroke_rounded(
         0.5,
         0.5,
-        w - 1.0,
-        h - 1.0,
+        l.w - 1.0,
+        l.h - 1.0,
         theme::CARD_RADIUS,
         theme::WX_CARD_BORDER,
         1.0,
     );
 
     let Some(wx) = crate::feed::weather() else {
-        f.text(20.0, 8.0, "…", 34.0, false, theme::RAIN_PINK);
-        f.text(20.0, 70.0, "等待数据…", 12.0, false, theme::RAIN_DIM);
+        draw_text(f, l.texts[S::ICON], "…", theme::RAIN_PINK);
+        draw_text(f, l.texts[S::PHRASE], "等待数据…", theme::RAIN_DIM);
         return;
     };
 
     // ---- 顶部：图标 / 温度 / 体感 / 短语 ----
-    f.text(
-        20.0,
-        8.0,
+    draw_text(
+        f,
+        l.texts[S::ICON],
         &wmo_icon(wx.code).to_string(),
-        34.0,
-        false,
         theme::RAIN_PINK,
     );
     // ini: Text=#ValTemp##TempUnit#，TempUnit=°C（fmt 已带一位小数）
     let temp = format!("{}C", temp_label(wx.temp));
-    f.text(
-        right_x(&temp, 28.0, RIGHT),
-        4.0,
-        &temp,
-        28.0,
-        true,
-        theme::RAIN_BLUE,
-    );
+    draw_text(f, l.texts[S::TEMP], &temp, theme::RAIN_BLUE);
     let feels = format!("体感 {}", temp_label(wx.feels));
-    f.text(
-        right_x(&feels, 10.0, RIGHT),
-        44.0,
-        &feels,
-        10.0,
-        false,
-        theme::RAIN_DIM,
-    );
+    draw_text(f, l.texts[S::FEELS], &feels, theme::RAIN_DIM);
     let phrase = wmo_phrase(wx.code);
-    f.text(
-        center_x(phrase, 18.0, 160.0),
-        60.0,
-        phrase,
-        18.0,
-        true,
-        theme::RAIN_RED,
-    );
-    line(f, 16.0, SEP1, 304.0, SEP1);
+    draw_text(f, l.texts[S::PHRASE], phrase, theme::RAIN_RED);
+    line(f, l.rects[R::SEP1]);
 
     // ---- 三日预报表 ----
-    for (label, x, align_right) in [
-        ("日期", 16.0, false),
-        ("天气", 94.0, false),
-        ("高 / 低", 262.0, true),
-        ("概率", RIGHT, true),
-    ] {
-        let lx = if align_right {
-            right_x(label, 9.0, x)
-        } else {
-            x
-        };
-        f.text(lx, 98.0, label, 9.0, false, theme::RAIN_DIM);
-    }
-    for (i, d) in wx.days.iter().enumerate() {
-        let y = FC_ROWS[i];
-        f.text(16.0, y, &d.date, 10.0, false, theme::RAIN_WHITE);
-        f.text(
-            64.0,
-            y - 2.0,
+    draw_text(f, l.texts[S::H_DATE], "日期", theme::RAIN_DIM);
+    draw_text(f, l.texts[S::H_WEATHER], "天气", theme::RAIN_DIM);
+    draw_text(f, l.texts[S::H_HILO], "高 / 低", theme::RAIN_DIM);
+    draw_text(f, l.texts[S::H_POP], "概率", theme::RAIN_DIM);
+    for (i, d) in wx.days.iter().enumerate().take(3) {
+        let base = S::ROW0 + 5 * i;
+        draw_text(f, l.texts[base], &d.date, theme::RAIN_WHITE);
+        draw_text(
+            f,
+            l.texts[base + 1],
             &wmo_icon(d.code).to_string(),
-            15.0,
-            false,
             theme::RAIN_PINK,
         );
-        f.text(94.0, y, wmo_phrase(d.code), 10.0, false, theme::RAIN_WHITE);
+        draw_text(f, l.texts[base + 2], wmo_phrase(d.code), theme::RAIN_WHITE);
         let tl = format!("{}/{}", temp_label(d.hi), temp_label(d.lo));
-        f.text(184.0, y + 1.0, &tl, 9.0, false, theme::RAIN_WHITE);
-        let pt = pop_text(d.pop);
-        f.text(
-            right_x(&pt, 10.0, RIGHT),
-            y,
-            &pt,
-            10.0,
-            false,
-            theme::RAIN_BLUE,
-        );
-        // 量条：轨道（白 30） + 填充（蓝 220，宽 = 32×概率，最小 2）
-        let gy = GAUGE_ROWS[i];
+        draw_text(f, l.texts[base + 3], &tl, theme::RAIN_WHITE);
+        draw_text(f, l.texts[base + 4], &pop_text(d.pop), theme::RAIN_BLUE);
+        // 量条：轨道（白 30） + 填充（蓝 220，宽 = 槽宽×概率，最小 2）
+        let track = l.rects[R::GAUGE0 + i];
         // Lua 同款：有概率 → 只画蓝色量条；无概率/0% → 画整条淡色轨道。
         match d.pop {
             Some(p) if p > 0.0 => {
-                let w = (GAUGE_W * (p / 100.0) as f32).clamp(2.0, GAUGE_W);
+                let w = (track.w * (p / 100.0) as f32).clamp(2.0, track.w);
                 f.fill_rounded(
-                    GAUGE_LEFT,
-                    gy,
+                    track.x,
+                    track.y,
                     w,
-                    GAUGE_H,
-                    1.5,
+                    track.h,
+                    track.h / 2.0,
                     with_alpha(theme::RAIN_BLUE, 220),
                 );
             }
             _ => {
-                f.fill_rounded(GAUGE_LEFT, gy, GAUGE_W, GAUGE_H, 1.5, [255, 255, 255, 30]);
+                f.fill_rounded(
+                    track.x,
+                    track.y,
+                    track.w,
+                    track.h,
+                    track.h / 2.0,
+                    [255, 255, 255, 30],
+                );
             }
         }
     }
-    line(f, 16.0, SEP2, 304.0, SEP2);
+    line(f, l.rects[R::SEP2]);
 
     // ---- 信息格：湿度/雨量/风向 | 日出/日落/UV ----
     let hum = format!("{}%", fmt_int(wx.humidity));
@@ -225,61 +171,39 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
         fmt_1(wx.wind),
     );
     let uv = fmt_1(wx.uv);
-    for (i, (label, value)) in [
-        ("湿度", hum.as_str()),
-        ("雨量", rain.as_str()),
-        ("风向", wind.as_str()),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let y = INFO_ROWS[i];
-        f.text(
-            right_x(label, 10.0, 43.0),
-            y,
-            label,
-            10.0,
-            false,
-            theme::RAIN_DIM,
-        );
-        f.text(47.0, y, value, 10.0, false, theme::RAIN_WHITE);
+    let left = [
+        (S::INFO0, "湿度", hum.as_str()),
+        (S::INFO0 + 2, "雨量", rain.as_str()),
+        (S::INFO0 + 4, "风向", wind.as_str()),
+    ];
+    for (base, label, value) in left {
+        draw_text(f, l.texts[base], label, theme::RAIN_DIM);
+        draw_text(f, l.texts[base + 1], value, theme::RAIN_WHITE);
     }
-    for (i, (label, value)) in [
-        ("日出", wx.rise.as_str()),
-        ("日落", wx.set.as_str()),
-        ("UV", uv.as_str()),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let y = INFO_ROWS[i];
-        f.text(
-            right_x(label, 10.0, 179.0),
-            y,
-            label,
-            10.0,
-            false,
-            theme::RAIN_DIM,
-        );
-        f.text(183.0, y, value, 10.0, false, theme::RAIN_WHITE);
+    let right = [
+        (S::INFO0 + 6, "日出", wx.rise.as_str()),
+        (S::INFO0 + 8, "日落", wx.set.as_str()),
+        (S::INFO0 + 10, "UV", uv.as_str()),
+    ];
+    for (base, label, value) in right {
+        draw_text(f, l.texts[base], label, theme::RAIN_DIM);
+        draw_text(f, l.texts[base + 1], value, theme::RAIN_WHITE);
     }
-    line(f, 16.0, SEP3, 304.0, SEP3);
+    line(f, l.rects[R::SEP3]);
 
     // ---- 未来 2 小时降水图 ----
-    f.text(16.0, 262.0, "未来 2 小时降水", 10.0, true, theme::RAIN_PINK);
+    draw_text(
+        f,
+        l.texts[S::CHART_TITLE],
+        "未来 2 小时降水",
+        theme::RAIN_PINK,
+    );
     let peak = match wx.peak_mm {
         Some(mm) if mm > 0.0 => format!("峰值 {} mm", fmt_1(Some(mm))),
         Some(_) => "预计无降水".into(),
         None => "--".into(),
     };
-    f.text(
-        right_x(&peak, 9.0, RIGHT),
-        263.0,
-        &peak,
-        9.0,
-        false,
-        theme::RAIN_DIM,
-    );
+    draw_text(f, l.texts[S::PEAK], &peak, theme::RAIN_DIM);
 
     let ceiling = wx.peak_mm.unwrap_or(0.0);
     let ceiling = if ceiling > 0.0 {
@@ -287,44 +211,25 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
     } else {
         1.0
     };
-    for (k, sl) in wx.slots.iter().enumerate() {
-        let cx = SLOT_CX[k];
-        // 概率标签（y=280）与时间标签（y=334）
+    for (k, sl) in wx.slots.iter().enumerate().take(8) {
         let pp = if sl.prob.is_some() {
             pop_text(sl.prob)
         } else {
             String::new()
         };
-        if !pp.is_empty() {
-            f.text(
-                center_x(&pp, 8.0, cx),
-                280.0,
-                &pp,
-                8.0,
-                false,
-                theme::RAIN_DIM,
-            );
-        }
-        if !sl.time.is_empty() {
-            f.text(
-                center_x(&sl.time, 8.0, cx),
-                334.0,
-                &sl.time,
-                8.0,
-                false,
-                theme::RAIN_DIM,
-            );
-        }
-        // 柱：mm>0 → 高 = 36×比例（最小 2px），alpha 随比例加深（Lua 同款）
+        draw_text(f, l.texts[S::SLOT_PROB0 + k], &pp, theme::RAIN_DIM);
+        draw_text(f, l.texts[S::SLOT_TIME0 + k], &sl.time, theme::RAIN_DIM);
+        // 柱：mm>0 → 高 = 槽高×比例（最小 2px），alpha 随比例加深（Lua 同款）
+        let slot = l.rects[R::BAR0 + k];
         match sl.mm {
             Some(mm) if mm > 0.0 => {
                 let ratio = (mm / ceiling).clamp(0.0, 1.0) as f32;
-                let bh = ((CHART_BASE - CHART_TOP) * ratio).max(2.0);
+                let bh = (slot.h * ratio).max(2.0);
                 let alpha = (120.0 + 135.0 * ratio).min(255.0) as u8;
                 f.fill_rounded(
-                    cx - BAR_W / 2.0,
-                    CHART_BASE - bh,
-                    BAR_W,
+                    slot.x,
+                    slot.y + slot.h - bh,
+                    slot.w,
                     bh,
                     1.5,
                     with_alpha(theme::RAIN_BLUE, alpha),
@@ -333,9 +238,9 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
             _ => {
                 // 干槽：2px 暗色底座
                 f.fill_rounded(
-                    cx - BAR_W / 2.0,
-                    CHART_BASE - 2.0,
-                    BAR_W,
+                    slot.x,
+                    slot.y + slot.h - 2.0,
+                    slot.w,
                     2.0,
                     1.0,
                     [198, 214, 234, 70],
@@ -344,23 +249,24 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, size: (f3
         }
     }
     // 基线（白 40，1px）
-    line(f, 16.0, CHART_BASE, 304.0, CHART_BASE);
+    let chart = l.rects[R::CHART];
+    f.stroke_polyline(
+        &[
+            (chart.x, chart.y + chart.h),
+            (chart.x + chart.w, chart.y + chart.h),
+        ],
+        theme::RAIN_SEP,
+        1.0,
+    );
 
     // ---- 页脚：位置 · 更新时间 ----
     let foot = format!("{} · {} 更新", wx.area, hhmm(wx.fetched_ms));
-    f.text(
-        center_x(&foot, 9.0, 160.0),
-        352.0,
-        &foot,
-        9.0,
-        false,
-        theme::RAIN_DIM,
-    );
+    draw_text(f, l.texts[S::FOOTER], &foot, theme::RAIN_DIM);
 }
 
-/// 水平分隔线。
-fn line(f: &mut dyn Canvas, x0: f32, y0: f32, x1: f32, y1: f32) {
-    f.stroke_polyline(&[(x0, y0), (x1, y1)], theme::RAIN_SEP, 1.0);
+/// 水平分隔线（矩形由编译期布局给出）。
+fn line(f: &mut dyn Canvas, r: crate::design::Rect) {
+    f.stroke_polyline(&[(r.x, r.y), (r.x + r.w, r.y)], theme::RAIN_SEP, 1.0);
 }
 
 fn with_alpha(c: [u8; 4], a: u8) -> [u8; 4] {

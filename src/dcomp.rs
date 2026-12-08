@@ -14,8 +14,10 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionSurface, IDCompositionTarget,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
-use windows::Win32::Graphics::Dxgi::{DXGI_MAP_FLAGS, IDXGISurface1, DXGI_MAPPED_RECT};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
+};
+use windows::Win32::Graphics::Dxgi::{IDXGISurface1, DXGI_MAPPED_RECT, DXGI_MAP_FLAGS};
 
 use crate::canvas::Canvas;
 use crate::glyph_atlas::GlyphAtlas;
@@ -39,11 +41,15 @@ impl AcrylicCard {
     /// DirectComposition 管线并开启 accent 亚克力背景。
     pub fn new(hwnd: HWND, index: usize, w: i32, h: i32) -> Option<AcrylicCard> {
         unsafe {
-            let device: IDCompositionDevice =
-                DCompositionCreateDevice(None).ok()?;
+            let device: IDCompositionDevice = DCompositionCreateDevice(None).ok()?;
             let target: IDCompositionTarget = device.CreateTargetForHwnd(hwnd, true).ok()?;
             let surface: IDCompositionSurface = device
-                .CreateSurface(w as u32, h as u32, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED)
+                .CreateSurface(
+                    w as u32,
+                    h as u32,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED,
+                )
                 .ok()?;
             let visual = device.CreateVisual().ok()?;
             visual.SetContent(&surface).ok()?;
