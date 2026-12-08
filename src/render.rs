@@ -295,17 +295,19 @@ impl Card {
                 self.dib_bits,
                 self.w as usize * self.h as usize * 4,
             );
-            // 真模糊底图：把卡片背后的桌面壁纸（已缩小模糊）垫在内容下层，
-            // 只有卡片形状内（alpha>0）的像素才吃底图。
+            let scale = dpi / 96.0;
+            // 亚克力底图：在卡片的圆角形状内铺一层高不透明度的模糊壁纸，
+            // 桌面细节被盖住，只留下「背景被模糊」的观感；内容随后叠在上面
+            // （文字 blit 在下面循环里，D2D 图形已在 DIB 里）。
             if let Some((sx, sy, _, _)) = crate::backdrop::window_screen_rect(self.hwnd) {
                 crate::backdrop::composite_under(
                     pixels,
                     self.w as usize,
                     self.h as usize,
                     (sx, sy),
+                    crate::theme::CARD_RADIUS * scale,
                 );
             }
-            let scale = dpi / 96.0;
             for t in texts.into_inner() {
                 gpu.atlas.blit(
                     pixels,

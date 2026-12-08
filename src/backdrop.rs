@@ -10,17 +10,26 @@
 //! 多屏壁纸（本机实测 6960×2169 全壁纸），且不含任何顶层窗口。
 //!
 //! 管线：PrintWindow → 每 8×8 块做盒式平均（缩小 + 模糊一步完成）→ 缓存。
-//! 合成时按卡片的屏幕矩形做双线性放大，源-over 到预乘 BGRA 内容**下层**：
-//! 只有内容 alpha>0 的像素才吃壁纸底（圆角外的透明像素保持透明）。
+//! 合成时按卡片的屏幕矩形做双线性放大，写入预乘 BGRA 内容的**下层**，
+//! 并把该区域的不透明度抬到 `GLASS_OPACITY`——否则背后桌面仍以原清晰度
+//! 透出，观感就是「全透明」而不是毛玻璃。
+//!
+//! 坐标系：glassdeck 是 DPI 非感知进程，卡片窗口坐标是**逻辑像素**
+//! （系统按显示器缩放做了虚拟化），而壁纸截图是物理像素。这里用
+//! `EnumDisplayMonitors`（逻辑矩形）+ `EnumDisplaySettings`（物理分辨率）
+//! 建立映射，把卡片矩形换算到物理空间后再取样，避免多屏高缩放下取错区域。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors,
+    EnumDisplaySettingsW, GetMonitorInfoW, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DEVMODEW, DIB_RGB_COLORS, ENUM_CURRENT_SETTINGS, HDC, HGDIOBJ, HMONITOR, MONITORINFO,
+    MONITORINFOEXW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
 
@@ -75,9 +84,17 @@ pub fn refresh(force: bool) -> bool {
     false
 }
 
-/// 把壁纸模糊底图合成到 `pixels`（预乘 BGRA, w×h）的**下层**。
-/// `screen` 是该像素缓冲左上角对应的物理屏幕坐标。
-pub fn composite_under(pixels: &mut [u8], w: usize, h: usize, screen: (i32, i32)) {
+/// 亚克力底板的最终不透明度：足够盖住背后桌面的清晰细节，只留一点透光，
+/// 与系统亚克力的「毛玻璃」观感对齐。
+const GLASS_OPACITY: f32 = 0.86;
+
+/// 在 `pixels`（预乘 BGRA, w×h）的卡片形状内铺一层模糊壁纸，作为**底层**。
+/// `screen` 是该像素缓冲左上角对应的屏幕坐标；`radius` 是卡片圆角（物理像素）。
+///
+/// 注意这不是「给透明卡片加一点淡色」：那样子像素 alpha 不变，背后的桌面
+/// 仍然清晰透出，观感就是全透明。这里按 `GLASS_OPACITY` 提升每个像素的
+/// alpha（内容越透明提升越多），真正把背景换成模糊壁纸。
+pub fn composite_under(pixels: &mut [u8], w: usize, h: usize, screen: (i32, i32), radius: f32) {
     if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
@@ -89,24 +106,124 @@ pub fn composite_under(pixels: &mut [u8], w: usize, h: usize, screen: (i32, i32)
         return;
     }
     let scale = SCALE as f32;
+    let (fw, fh) = (w as f32, h as f32);
+    let radius = radius.max(0.0).min(fw.min(fh) * 0.5);
+    // 逻辑坐标 → 物理坐标（多屏不同缩放时逐显示器换算）。
+    let scales = monitor_scales();
+    let (p0, step) = physical_origin(&scales, screen.0, screen.1)
+        .unwrap_or(((screen.0 as f32, screen.1 as f32), (1.0, 1.0)));
     for y in 0..h {
-        let fy = (screen.1 + y as i32 - wp.origin.1) as f32 / scale - 0.5;
+        let phys_y = p0.1 + (y as f32 + 0.5) * step.1;
+        let fy = (phys_y - wp.origin.1 as f32) / scale - 0.5;
         for x in 0..w {
-            let i = (y * w + x) * 4;
-            let a = pixels[i + 3] as u32;
-            if a == 0 {
-                continue; // 卡片形状之外：保持透明
+            // 圆角形状覆盖率（1px 抗锯齿）；形状外保持完全透明。
+            let cov = rounded_coverage(x as f32 + 0.5, y as f32 + 0.5, fw, fh, radius);
+            if cov <= 0.0 {
+                continue;
             }
-            let fx = (screen.0 + x as i32 - wp.origin.0) as f32 / scale - 0.5;
+            let phys_x = p0.0 + (x as f32 + 0.5) * step.0;
+            let fx = (phys_x - wp.origin.0 as f32) / scale - 0.5;
             let Some([b, g, r]) = wp.sample(fx, fy) else {
                 continue;
             };
-            let inv = 255 - a;
-            pixels[i] = (pixels[i] as u32 + b as u32 * inv / 255).min(255) as u8;
-            pixels[i + 1] = (pixels[i + 1] as u32 + g as u32 * inv / 255).min(255) as u8;
-            pixels[i + 2] = (pixels[i + 2] as u32 + r as u32 * inv / 255).min(255) as u8;
+            let i = (y * w + x) * 4;
+            let a = pixels[i + 3] as f32 / 255.0;
+            let k = GLASS_OPACITY * cov * (1.0 - a);
+            pixels[i] = (pixels[i] as f32 + b as f32 * k).min(255.0) as u8;
+            pixels[i + 1] = (pixels[i + 1] as f32 + g as f32 * k).min(255.0) as u8;
+            pixels[i + 2] = (pixels[i + 2] as f32 + r as f32 * k).min(255.0) as u8;
+            pixels[i + 3] = ((a + k).min(1.0) * 255.0).round() as u8;
         }
     }
+}
+
+/// 一台显示器的「逻辑矩形 ↔ 物理分辨率」对照（DPI 非感知进程用）。
+struct MonitorScale {
+    logical: (i32, i32, i32, i32),
+    physical: (i32, i32, i32, i32),
+}
+
+unsafe extern "system" fn collect_monitor(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rc: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    unsafe {
+        let list = &mut *(lparam.0 as *mut Vec<HMONITOR>);
+        list.push(hmon);
+    }
+    BOOL::from(true)
+}
+
+fn monitor_scales() -> Vec<MonitorScale> {
+    use windows::core::PCWSTR;
+    let mut out = Vec::new();
+    unsafe {
+        let mut handles: Vec<HMONITOR> = Vec::new();
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM(&mut handles as *mut _ as isize),
+        );
+        for h in handles {
+            let mut mi = MONITORINFOEXW::default();
+            mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if !GetMonitorInfoW(h, &mut mi as *mut _ as *mut MONITORINFO).as_bool() {
+                continue;
+            }
+            let mut dm = DEVMODEW::default();
+            dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if !EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm)
+                .as_bool()
+            {
+                continue;
+            }
+            out.push(MonitorScale {
+                logical: (
+                    mi.monitorInfo.rcMonitor.left,
+                    mi.monitorInfo.rcMonitor.top,
+                    (mi.monitorInfo.rcMonitor.right - mi.monitorInfo.rcMonitor.left).max(1),
+                    (mi.monitorInfo.rcMonitor.bottom - mi.monitorInfo.rcMonitor.top).max(1),
+                ),
+                physical: (
+                    dm.Anonymous1.Anonymous2.dmPosition.x,
+                    dm.Anonymous1.Anonymous2.dmPosition.y,
+                    dm.dmPelsWidth.max(1) as i32,
+                    dm.dmPelsHeight.max(1) as i32,
+                ),
+            });
+        }
+    }
+    out
+}
+
+/// 把逻辑坐标换算成物理坐标，并返回该显示器的缩放步长。
+fn physical_origin(scales: &[MonitorScale], x: i32, y: i32) -> Option<((f32, f32), (f32, f32))> {
+    for m in scales {
+        let (lx, ly, lw, lh) = m.logical;
+        if x >= lx && x < lx + lw && y >= ly && y < ly + lh {
+            let sx = m.physical.2 as f32 / lw as f32;
+            let sy = m.physical.3 as f32 / lh as f32;
+            return Some((
+                (
+                    m.physical.0 as f32 + (x - lx) as f32 * sx,
+                    m.physical.1 as f32 + (y - ly) as f32 * sy,
+                ),
+                (sx, sy),
+            ));
+        }
+    }
+    None
+}
+
+/// 圆角矩形覆盖率（sdRoundedBox：形状内为负距离）。
+fn rounded_coverage(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let qx = (x - w * 0.5).abs() - (w * 0.5 - r);
+    let qy = (y - h * 0.5).abs() - (h * 0.5 - r);
+    let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+    (0.5 - d).clamp(0.0, 1.0)
 }
 
 impl Wallpaper {
