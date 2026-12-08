@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::RECT;
 
-use crate::dcomp::AcrylicCard;
 use crate::layout::WidgetSnapshot;
 use crate::persist::{load_pos_store, save_pos};
 use crate::platform;
@@ -31,57 +30,9 @@ use crate::render::{Card, Gpu};
 use crate::skins::{self};
 use crate::Config;
 
-/// 统一的卡片呈现入口：layered（GPU）或 acrylic（CPU+DComp）。
-enum CardBox {
-    Layered(Card),
-    Acrylic(AcrylicCard),
-}
-
-impl CardBox {
-    fn hwnd(&self) -> windows::Win32::Foundation::HWND {
-        match self {
-            CardBox::Layered(c) => c.hwnd(),
-            CardBox::Acrylic(c) => c.hwnd(),
-        }
-    }
-
-    fn index(&self) -> usize {
-        match self {
-            CardBox::Layered(c) => c.index(),
-            CardBox::Acrylic(c) => c.index(),
-        }
-    }
-
-    /// 渲染一帧。layered 走 GPU（D2D 画图形 + 图集 blit 文字），
-    /// acrylic 走 CPU 光栅（同一皮肤代码、同一图集）。
-    fn present(
-        &self,
-        gpu: Option<&Gpu>,
-        atlas: &crate::glyph_atlas::GlyphAtlas,
-        snapshot: &WidgetSnapshot,
-    ) {
-        let spec = &skins::SKINS[self.index()];
-        match self {
-            CardBox::Layered(c) => {
-                if let Some(gpu) = gpu {
-                    c.present(gpu, |f| (spec.draw)(f, snapshot, spec.size));
-                }
-            }
-            CardBox::Acrylic(c) => {
-                c.present(atlas, |f| (spec.draw)(f, snapshot, spec.size));
-            }
-        }
-    }
-}
-
 /// 为全部皮肤建卡片窗口 + 渲染目标。
-fn create_cards(
-    backdrop: crate::Backdrop,
-    gpu: Option<&Gpu>,
-    atlas: &crate::glyph_atlas::GlyphAtlas,
-    store: &crate::persist::WidgetPosStore,
-) -> Vec<CardBox> {
-    let mut cards: Vec<CardBox> = Vec::new();
+fn create_cards(gpu: &Gpu, store: &crate::persist::WidgetPosStore) -> Vec<Card> {
+    let mut cards: Vec<Card> = Vec::new();
     for (index, spec) in skins::SKINS.iter().enumerate() {
         let pos = store
             .positions
@@ -94,46 +45,16 @@ fn create_cards(
         let s = platform::scale_at(pos.0, pos.1);
         let (w_log, h_log) = spec.size;
         let (w, h) = ((w_log * s).round() as i32, (h_log * s).round() as i32);
-        let Some(hwnd) = platform::create_card_window(index, spec.title, pos, w, h, backdrop)
-        else {
+        let Some(hwnd) = platform::create_card_window(index, spec.title, pos, w, h) else {
             eprintln!("app: card {index} ({}) window create failed", spec.id);
             continue;
         };
-        let card = match backdrop {
-            crate::Backdrop::Layered => {
-                gpu.and_then(|g| Card::new(g, index, hwnd, w, h).map(CardBox::Layered))
-            }
-            crate::Backdrop::Acrylic => AcrylicCard::new(hwnd, index, w, h).map(CardBox::Acrylic),
-        };
-        match card {
+        match Card::new(gpu, index, hwnd, w, h) {
             Some(c) => cards.push(c),
-            None => eprintln!("app: card {index} ({}) render target failed", spec.id),
-        }
-    }
-    let _ = atlas; // atlas 由各 Card 自持（layered 在 Gpu 内、acrylic present 传入）
-    cards
-}
-
-/// 建卡片；亚克力后端不可用（驱动/系统限制）时自动回退 layered 并落盘，
-/// 避免出现「选了亚克力 → 全部组件消失」。
-fn create_cards_with_fallback(
-    backdrop: &mut crate::Backdrop,
-    gpu: &mut Option<Gpu>,
-    atlas: &crate::glyph_atlas::GlyphAtlas,
-    store: &crate::persist::WidgetPosStore,
-) -> Vec<CardBox> {
-    let mut cards = create_cards(*backdrop, gpu.as_ref(), atlas, store);
-    if cards.is_empty() && *backdrop == crate::Backdrop::Acrylic {
-        eprintln!("app: acrylic backend failed, falling back to layered");
-        *backdrop = crate::Backdrop::Layered;
-        *gpu = Gpu::new();
-        platform::set_backdrop_acrylic(false);
-        if gpu.is_some() {
-            cards = create_cards(*backdrop, gpu.as_ref(), atlas, store);
-            if !cards.is_empty() {
-                let mut s = load_pos_store();
-                s.set_backdrop(*backdrop);
-                save_pos(&s);
+            None => {
+                eprintln!("app: card {index} ({}) render target failed", spec.id);
+                // 回收窗口，避免失败残留的顶层窗口干扰存活计数/维护重建。
+                platform::destroy_window(hwnd);
             }
         }
     }
@@ -141,14 +62,10 @@ fn create_cards_with_fallback(
 }
 
 /// 引擎只做调度：皮肤自己决定画什么（`SkinSpec::draw`）。
-fn render_all(
-    gpu: Option<&Gpu>,
-    atlas: &crate::glyph_atlas::GlyphAtlas,
-    cards: &[CardBox],
-    snapshot: &WidgetSnapshot,
-) {
+fn render_all(gpu: &Gpu, cards: &[Card], snapshot: &WidgetSnapshot) {
     for card in cards {
-        card.present(gpu, atlas, snapshot);
+        let spec = &skins::SKINS[card.index()];
+        card.present(gpu, |f| (spec.draw)(f, snapshot, spec.size));
     }
 }
 
@@ -171,25 +88,22 @@ pub fn run(cfg: &Config) {
         return;
     }
 
-    // 图集两种模式都需要（layered：DIB blit；acrylic：CPU blit）。
-    let Some(atlas) = crate::glyph_atlas::GlyphAtlas::load() else {
-        eprintln!("app: glyph atlas load failed");
-        return;
+    // 壁纸模糊底图：先抓一次，之后由维护循环定期刷新。
+    crate::backdrop::refresh(true);
+    let store = load_pos_store();
+    // 背景合成方式：右键菜单的选择（已落盘）> 命令行 --backdrop。
+    // 环境变量 GLASSDECK_BACKDROP 可强制覆盖（真机验证用，不落盘）。
+    let mut backdrop = match std::env::var("GLASSDECK_BACKDROP").ok().as_deref() {
+        Some("acrylic") => crate::Backdrop::Acrylic,
+        Some("layered") => crate::Backdrop::Layered,
+        _ => store.backdrop().unwrap_or(cfg.backdrop),
     };
-    let mut store = load_pos_store();
-    // 亚克力后端（DComp + DWM 背板）与「逐像素透明的独立卡片窗口」不兼容：
-    // 表现为全透明、内容丢失或闪烁。在换成 Windows.UI.Composition 之前，
-    // 先固定走稳定的 layered 玻璃路径，并把旧的 acrylic 偏好改回 layered。
-    if store.backdrop() != Some(crate::Backdrop::Layered) {
-        store.set_backdrop(crate::Backdrop::Layered);
-        save_pos(&store);
-    }
-    let mut backdrop = crate::Backdrop::Layered;
     let mut gpu: Option<Gpu> = Gpu::new();
-    if gpu.is_none() {
+    let Some(gpu) = gpu.take() else {
         eprintln!("app: GPU init failed");
         return;
-    }
+    };
+    crate::backdrop::set_enabled(backdrop == crate::Backdrop::Acrylic);
     if !platform::register_class() {
         eprintln!("app: class register failed");
         return;
@@ -202,8 +116,7 @@ pub fn run(cfg: &Config) {
     let mut z_mode = store.z_mode();
     platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
     platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
-    let mut cards: Vec<CardBox> =
-        create_cards_with_fallback(&mut backdrop, &mut gpu, &atlas, &store);
+    let mut cards: Vec<Card> = create_cards(&gpu, &store);
     if cards.is_empty() {
         eprintln!("app: no card created");
         return;
@@ -227,7 +140,7 @@ pub fn run(cfg: &Config) {
 
     // 初次数据：读当前数据文件；读不到就渲染空态（宿主还没起过）
     let mut snapshot = crate::layout::load_snapshot(&cfg.state_path).unwrap_or_default();
-    render_all(gpu.as_ref(), &atlas, &cards, &snapshot);
+    render_all(&gpu, &cards, &snapshot);
     for card in &cards {
         platform::show_window(card.hwnd());
     }
@@ -261,10 +174,15 @@ pub fn run(cfg: &Config) {
                     place_cards(&mut anchor, z_mode);
                 }
                 crate::context_menu::MenuCmd::ToggleBackdrop => {
-                    // 亚克力模式暂时下架：DComp + DWM 背板会让逐像素透明卡片
-                    // 全透明/闪烁。保留命令分支只做提示，等 Windows.UI.Composition
-                    // 版本实现后再恢复。
-                    eprintln!("app: acrylic backdrop is disabled until the composition rewrite");
+                    // layered（纯深色玻璃）↔ acrylic（壁纸真模糊）：只是开关
+                    // 底图合成并重绘，不需要重建窗口。
+                    backdrop = backdrop.toggled();
+                    let mut store = load_pos_store();
+                    store.set_backdrop(backdrop);
+                    save_pos(&store);
+                    platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
+                    crate::backdrop::set_enabled(backdrop == crate::Backdrop::Acrylic);
+                    render_all(&gpu, &cards, &snapshot);
                 }
                 crate::context_menu::MenuCmd::Refresh => {
                     last_stamp = None; // 强制下一轮重读
@@ -351,7 +269,7 @@ pub fn run(cfg: &Config) {
             feed_dirty = true;
         }
         if feed_dirty && !cards.is_empty() {
-            render_all(gpu.as_ref(), &atlas, &cards, &snapshot);
+            render_all(&gpu, &cards, &snapshot);
         }
 
         // ---- 数据监视：宿主每次落盘（同步/设置变更）这里就会重绘 ----
@@ -361,7 +279,7 @@ pub fn run(cfg: &Config) {
                 if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
                     snapshot = snap;
                     if !cards.is_empty() {
-                        render_all(gpu.as_ref(), &atlas, &cards, &snapshot);
+                        render_all(&gpu, &cards, &snapshot);
                     }
                     last_today = snapshot.today();
                 }
@@ -381,6 +299,8 @@ pub fn run(cfg: &Config) {
             }
             eprintln!("app: persist {}", parts.join(" "));
             save_pos(&store);
+            // 位置变了 → 壁纸模糊取景也变了，重绘一次。
+            render_all(&gpu, &cards, &snapshot);
         } else if !moved.is_empty() {
             // 没有卡片可归属：放回队列，等维护循环重建窗口后再落盘
             platform::return_moved(moved);
@@ -396,7 +316,7 @@ pub fn run(cfg: &Config) {
             last_today = today;
             snapshot.now_millis = local_now_millis();
             if !cards.is_empty() {
-                render_all(gpu.as_ref(), &atlas, &cards, &snapshot);
+                render_all(&gpu, &cards, &snapshot);
             }
         }
 
@@ -404,15 +324,19 @@ pub fn run(cfg: &Config) {
         // 卡片窗口若意外丢失（例如被系统销毁）则重建并一次性贴回。
         if last_maint.elapsed() >= Duration::from_secs(2) {
             last_maint = Instant::now();
+            // 壁纸换图/分辨率变化：刷新底图并重绘一次（内部 30s 节流）。
+            if crate::backdrop::refresh(false) && !cards.is_empty() {
+                render_all(&gpu, &cards, &snapshot);
+            }
             if let Some(new_anchor) = platform::find_desktop_anchor() {
                 anchor = new_anchor;
             }
             if platform::card_window_count() != skins::SKINS.len() {
                 cards.clear(); // 销毁旧窗口（Drop：DestroyWindow + 释放目标）
                 let store = load_pos_store();
-                let new_cards = create_cards_with_fallback(&mut backdrop, &mut gpu, &atlas, &store);
+                let new_cards = create_cards(&gpu, &store);
                 if !new_cards.is_empty() {
-                    render_all(gpu.as_ref(), &atlas, &new_cards, &snapshot);
+                    render_all(&gpu, &new_cards, &snapshot);
                     for card in &new_cards {
                         platform::show_window(card.hwnd());
                     }

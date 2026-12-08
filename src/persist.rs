@@ -23,9 +23,14 @@ pub struct WidgetPosStore {
     #[serde(default)]
     pub z_mode: Option<String>,
     /// 背景合成偏好："layered" 或 "acrylic"（右键菜单切换后落盘）。
-    /// 缺省 = 跟随宿主命令行（layered）。
+    /// 缺省 = 跟随宿主命令行（acrylic）。
     #[serde(default)]
     pub backdrop: Option<String>,
+    /// 背景偏好的存档版本。1（或缺失）= 旧版本时代：那一版会**强制**把
+    /// backdrop 写回 "layered"（亚克力下架期间），这个值不是用户选择，
+    /// 读取时清掉让新默认（acrylic）生效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backdrop_v: Option<u32>,
     /// v4 兼容字段（读旧档用；写出时省略）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fragment: Option<(i32, i32)>,
@@ -56,8 +61,12 @@ impl WidgetPosStore {
 
     pub fn set_backdrop(&mut self, b: super::Backdrop) {
         self.backdrop = Some(b.key().to_string());
+        self.backdrop_v = Some(BACKDROP_VERSION);
     }
 }
+
+/// 背景偏好存档版本（见 `WidgetPosStore::backdrop_v`）。
+const BACKDROP_VERSION: u32 = 2;
 
 /// 卡片层级模式。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,6 +128,12 @@ pub fn normalize_store(
             store.positions.entry("sleep".to_string()).or_insert(p);
         }
         store.v = POS_VERSION;
+    }
+    // 旧存档里的 backdrop 是「亚克力下架」时期程序强制写回的 layered，
+    // 不代表用户选择：清掉，让当前默认（acrylic 真模糊）生效。
+    if store.backdrop_v.unwrap_or(0) < BACKDROP_VERSION {
+        store.backdrop = None;
+        store.backdrop_v = Some(BACKDROP_VERSION);
     }
     for spec in skins::SKINS {
         let keep = store
@@ -215,6 +230,22 @@ mod tests {
         assert_eq!(v["v"], 5);
         assert!(v.get("fragment").is_none());
         assert!(v.get("sleep").is_none());
+    }
+
+    #[test]
+    fn backdrop_roundtrip_and_legacy_forced_layered_is_dropped() {
+        // 旧存档（无 backdrop_v）：程序强制写回的 "layered" 不算用户选择
+        let s = store_from(r#"{"v":5,"positions":{},"backdrop":"layered"}"#);
+        let n = normalize_store(s, |_, _| true);
+        assert_eq!(n.backdrop(), None);
+
+        // 新版本显式选择：带上 backdrop_v，重启后仍然生效
+        let mut n2 = n.clone();
+        n2.set_backdrop(super::super::Backdrop::Layered);
+        let json = serde_json::to_string(&n2).unwrap();
+        let back: WidgetPosStore = serde_json::from_str(&json).unwrap();
+        let back = normalize_store(back, |_, _| true);
+        assert_eq!(back.backdrop(), Some(super::super::Backdrop::Layered));
     }
 
     #[test]

@@ -115,8 +115,12 @@ pub fn acquire_single_instance() -> bool {
 }
 
 pub fn register_class() -> bool {
+    register_one_class(WIDGET_CLASS_NAME)
+}
+
+fn register_one_class(name: &str) -> bool {
     unsafe {
-        let class_name: Vec<u16> = format!("{WIDGET_CLASS_NAME}\0").encode_utf16().collect();
+        let class_name: Vec<u16> = format!("{name}\0").encode_utf16().collect();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(widget_wndproc),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -186,28 +190,21 @@ pub fn install_foreground_watch() {
     }
 }
 
-/// 创建一张卡片的顶层窗口（物理像素；Z 序由引擎维护）。
+/// 创建一张卡片的顶层分层窗口（物理像素；Z 序由引擎维护）。
 /// 窗口标题用皮肤名字（调试/悬停提示可读）；`GWLP_USERDATA` 存皮肤索引。
 ///
-/// `backdrop` 决定扩展样式：
-/// - layered：`WS_EX_LAYERED`（UpdateLayeredWindow 逐像素 alpha，默认路径）；
-/// - acrylic：`WS_EX_NOREDIRECTIONBITMAP`（DirectComposition 呈现，
-///   背景 blur 由 accent policy 提供，见 `enable_acrylic`）。
+/// 逐像素 alpha 由 `UpdateLayeredWindow` 呈现（`render` 模块）；亚克力效果
+/// 不依赖 DWM（本机远程/虚拟显示器会话里系统背板不生效），而是由
+/// `backdrop` 模块把卡片背后的壁纸模糊后垫在内容下层。
 pub fn create_card_window(
     index: usize,
     title: &str,
     screen_pos: (i32, i32),
     w: i32,
     h: i32,
-    backdrop: super::Backdrop,
 ) -> Option<HWND> {
     unsafe {
-        let ex_style = match backdrop {
-            super::Backdrop::Layered => WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            // 亚克力走 DWM 系统背板：保留重定向表面（NOREDIRECTIONBITMAP
-            // 会让系统背板/DComp 内容互相遮挡，表现为只剩外框）。
-            super::Backdrop::Acrylic => WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        };
+        let ex_style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let module_hinstance = windows::Win32::Foundation::HINSTANCE(
             GetModuleHandleW(None)
                 .map(|m| m.0)
@@ -242,109 +239,10 @@ pub fn create_card_window(
     }
 }
 
-/// 亚克力背景（实验性）：DWM accent blur + Win11 原生圆角。
-///
-/// - `ACCENT_ENABLE_ACRYLICBLURBEHIND` 让窗口矩形区域呈现模糊背景
-///   （需要系统「透明效果」开启；部分 Win11 版本对该 accent 有兼容问题）；
-/// - `DWMWA_WINDOW_CORNER_PREFERENCE = ROUND` 让 DWM 连同 blur 一起做圆角裁剪。
-///
-/// 内容由 DirectComposition surface 提供（`dcomp` 模块），alpha 通道控制形状。
-pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
-    // accent policy 手工声明：结构稳定多年。SetWindowCompositionAttribute 是
-    // 未公开 API（不在 user32.lib 的 import 表里），必须运行时 GetProcAddress。
-    #[repr(C)]
-    struct AccentPolicy {
-        accent_state: u32,
-        accent_flags: u32,
-        gradient_color: u32, // ABGR
-        accent_id: u32,
-    }
-    #[repr(C)]
-    struct CompositionAttribData {
-        attrib: u32, // WCA_ACCENT_POLICY = 26
-        pv_data: *mut core::ffi::c_void,
-        cb_data: usize,
-    }
-    type SetWindowCompositionAttributeFn =
-        unsafe extern "system" fn(HWND, *mut CompositionAttribData) -> i32;
+/// 销毁卡片窗口。渲染目标创建失败时由引擎回收。
+pub fn destroy_window(hwnd: HWND) {
     unsafe {
-        // 优先用 Win11 22H2+ 的 DWM 系统背板：真模糊、由 DWM 管理，
-        // 比 accent 私有 API 稳定（accent + DComp 逐像素 alpha 会闪）。
-        use windows::Win32::Graphics::Dwm::{
-            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
-            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-            DWM_SYSTEMBACKDROP_TYPE,
-        };
-        use windows::Win32::UI::Controls::MARGINS;
-        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
-        let hr = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const _ as *const core::ffi::c_void,
-            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
-        );
-        if hr.is_ok() {
-            // 背板铺满整个客户区；内容仍由 DComp surface 提供逐像素 alpha。
-            let margins = MARGINS {
-                cxLeftWidth: -1,
-                cxRightWidth: -1,
-                cyTopHeight: -1,
-                cyBottomHeight: -1,
-            };
-            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                &DWMWCP_ROUND as *const _ as *const core::ffi::c_void,
-                4,
-            );
-            return;
-        }
-        eprintln!("platform: system backdrop unavailable, fallback to accent");
-        // 必须传 UTF-16：`"user32".as_ptr()` 是 *const u8，直接强转 *const u16
-        // 会拼出乱码模块名，GetProcAddress 永远拿不到函数。
-        let user32_name: Vec<u16> = "user32\0".encode_utf16().collect();
-        let user32 =
-            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(user32_name.as_ptr());
-        let proc = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-            user32,
-            c"SetWindowCompositionAttribute".as_ptr() as *const u8,
-        )
-        .map(|p| unsafe {
-            std::mem::transmute::<usize, SetWindowCompositionAttributeFn>(p as usize)
-        });
-        let Some(set_attr) = proc else {
-            eprintln!("platform: SetWindowCompositionAttribute not found");
-            return;
-        };
-        // tint：ABGR 预乘。低 alpha 深色玻璃，让 blur 有底色。
-        let a = tint_rgba[3] as u32;
-        let gradient = (a << 24)
-            | ((tint_rgba[2] as u32 * a / 255) << 16)
-            | ((tint_rgba[1] as u32 * a / 255) << 8)
-            | (tint_rgba[0] as u32 * a / 255);
-        let mut policy = AccentPolicy {
-            accent_state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
-            accent_flags: 0,
-            gradient_color: gradient,
-            accent_id: 0,
-        };
-        let mut data = CompositionAttribData {
-            attrib: 26, // WCA_ACCENT_POLICY
-            pv_data: &mut policy as *mut _ as *mut core::ffi::c_void,
-            cb_data: std::mem::size_of::<AccentPolicy>(),
-        };
-        let ok = set_attr(hwnd, &mut data);
-        if ok == 0 {
-            eprintln!("platform: accent acrylic not available");
-        }
-        // Win11 原生圆角（blur 跟随裁剪）
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &DWMWCP_ROUND as *const _ as *const core::ffi::c_void,
-            4,
-        );
+        let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
     }
 }
 

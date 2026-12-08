@@ -16,7 +16,7 @@
 //!   D3D11+D2D → 分层窗口） 亚克力模式使用）
 //!     ▲                  ▲
 //!   platform（Win32 平台层：窗口/消息/拖动/桌面 z 序/DPI/单实例/右键菜单）
-//!   dcomp（亚克力呈现：DirectComposition surface + DWM accent blur）
+//!   backdrop（亚克力底图：抓桌面壁纸 → 缩小模糊 → 垫到卡片内容下层）
 //!
 //!   persist   位置持久化（按皮肤 id 存物理坐标，含 v4 迁移）
 //!   layout    数据层：解析宿主数据文件（纯 JSON 契约）→ 快照
@@ -30,9 +30,9 @@
 #[cfg(windows)]
 pub mod app;
 #[cfg(windows)]
-pub mod context_menu;
+mod backdrop;
 #[cfg(windows)]
-pub mod dcomp;
+pub mod context_menu;
 pub mod feed;
 #[cfg(windows)]
 pub mod glyph_atlas;
@@ -60,8 +60,7 @@ pub struct Config {
     /// 位置持久化等本框架自己的文件目录。缺省 = state 文件所在目录
     /// （复用宿主的数据目录，widget_pos.json 直接继承旧版存档）。
     pub data_dir: std::path::PathBuf,
-    /// 背景合成方式：layered = 逐像素 alpha 分层窗口（默认，稳定）；
-    /// acrylic = DirectComposition + DWM accent 亚克力模糊（实验性）。
+    /// 背景合成方式：layered = 纯深色玻璃；acrylic = 壁纸真模糊（毛玻璃）。
     pub backdrop: Backdrop,
     /// 宿主程序 exe 路径（卡片标题点击时启动/唤醒宿主）。可选。
     pub host_exe: Option<std::path::PathBuf>,
@@ -70,9 +69,9 @@ pub struct Config {
 /// 背景合成方式。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Backdrop {
-    /// 逐像素 alpha 分层窗口（默认路径，稳定）。
+    /// 纯深色玻璃（无背景模糊）。
     Layered,
-    /// DirectComposition + DWM accent 亚克力模糊（实验性）。
+    /// 亚克力：把卡片背后的桌面壁纸缩小模糊后垫在内容下层（真模糊）。
     Acrylic,
 }
 

@@ -51,13 +51,14 @@ const ID_REFRESH_FEED: i32 = 6;
 const ID_STOCK_BASE: i32 = 100;
 
 /// 在 (x, y) 屏幕坐标处弹出菜单并阻塞到用户选择/取消。
-pub fn popup(hwnd: HWND, x: i32, y: i32, z_mode_topmost: bool, _acrylic: bool) {
+pub fn popup(hwnd: HWND, x: i32, y: i32, z_mode_topmost: bool, acrylic: bool) {
     let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
     let pin_label = if z_mode_topmost {
         wide("取消置顶（跟随桌面）\0")
     } else {
         wide("置顶显示\0")
     };
+    let backdrop_label = wide("亚克力模糊背景\0");
     let refresh_label = wide("刷新数据\0");
     let refresh_feed_label = wide("刷新行情/天气\0");
     let stock_label = wide("切换股票\0");
@@ -78,6 +79,13 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, z_mode_topmost: bool, _acrylic: bool) {
         };
         let checked = if z_mode_topmost { MF_CHECKED.0 } else { 0 };
         add(menu, MF_STRING.0 | checked, ID_TOGGLE_PIN, &pin_label);
+        let checked_backdrop = if acrylic { MF_CHECKED.0 } else { 0 };
+        add(
+            menu,
+            MF_STRING.0 | checked_backdrop,
+            ID_TOGGLE_BACKDROP,
+            &backdrop_label,
+        );
         add(menu, MF_STRING.0, ID_REFRESH, &refresh_label);
         add(menu, MF_STRING.0, ID_REFRESH_FEED, &refresh_feed_label);
         // 「切换股票」子菜单（Rainmeter StockMenu 同款）

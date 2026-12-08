@@ -295,6 +295,16 @@ impl Card {
                 self.dib_bits,
                 self.w as usize * self.h as usize * 4,
             );
+            // 真模糊底图：把卡片背后的桌面壁纸（已缩小模糊）垫在内容下层，
+            // 只有卡片形状内（alpha>0）的像素才吃底图。
+            if let Some((sx, sy, _, _)) = crate::backdrop::window_screen_rect(self.hwnd) {
+                crate::backdrop::composite_under(
+                    pixels,
+                    self.w as usize,
+                    self.h as usize,
+                    (sx, sy),
+                );
+            }
             let scale = dpi / 96.0;
             for t in texts.into_inner() {
                 gpu.atlas.blit(

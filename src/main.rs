@@ -3,7 +3,7 @@
 //! 命令行（宿主拉起本进程时传）：
 //! - `--state <path>`：宿主数据文件（必传），数据变化自动重绘；
 //! - `--data <dir>`：位置持久化目录（缺省 = --state 所在目录，复用旧存档）；
-//! - `--backdrop layered|acrylic`：背景合成（默认 layered；acrylic 实验性）；
+//! - `--backdrop layered|acrylic`：背景（默认 acrylic = 壁纸真模糊）；
 //! - `--host <exe>`：宿主程序路径（点卡片标题启动/唤醒宿主）。
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -31,7 +31,7 @@ fn parse_args() -> Result<glassdeck::Config, String> {
 
     let mut state_path = None;
     let mut data_dir = None;
-    let mut backdrop = Backdrop::Layered;
+    let mut backdrop = Backdrop::Acrylic;
     let mut host_exe = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
