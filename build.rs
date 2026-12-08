@@ -113,14 +113,15 @@ fn emit_card(out: &mut String, name: &str, tiers: &[design::BuiltCard]) {
             writeln!(
                 out,
                 "            crate::design::TextBox {{ x: {}, y: {}, w: {}, h: {}, \
-                 size: {}, bold: {}, align: crate::design::Align::{:?} }},",
+                 size: {}, bold: {}, align: crate::design::Align::{:?}, max_chars: {} }},",
                 num(t.x),
                 num(t.y),
                 num(t.w),
                 num(t.h),
                 num(t.size),
                 t.bold,
-                t.align
+                t.align,
+                t.max_chars
             )
             .unwrap();
         }
@@ -144,6 +145,27 @@ fn emit_card(out: &mut String, name: &str, tiers: &[design::BuiltCard]) {
         }
         writeln!(out, "        ],").unwrap();
         writeln!(out, "        cell_size: {},", num(c.cell_size)).unwrap();
+        writeln!(out, "        lists: &[").unwrap();
+        for list in &c.lists {
+            writeln!(
+                out,
+                "            crate::design::ListSpec {{ first_text: {}, text_count: {}, \
+                 first_rect: {}, rect_count: {}, pitch: {}, capacity: {}, \
+                 clip: crate::design::Rect {{ x: {}, y: {}, w: {}, h: {} }} }},",
+                list.first_text,
+                list.text_count,
+                list.first_rect,
+                list.rect_count,
+                num(list.pitch),
+                list.capacity,
+                num(list.clip.x),
+                num(list.clip.y),
+                num(list.clip.w),
+                num(list.clip.h)
+            )
+            .unwrap();
+        }
+        writeln!(out, "        ],").unwrap();
         writeln!(out, "    }},").unwrap();
     }
     writeln!(out, "];").unwrap();

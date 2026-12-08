@@ -7,7 +7,7 @@
 //! 布局坐标在 `design::weather()` 设计稿里（对齐原 `WeatherDetailed.ini`），
 //! 构建期求解成静态表；WMO 短语/图标映射抄自其 MeasurePhrase / MeasureIcon Substitute。
 
-use super::draw_text;
+use super::{draw_text, draw_text_at};
 use crate::canvas::Canvas;
 use crate::design::{rects::weather as R, slots::weather as S};
 use crate::feed::{nice_ceiling, wind_dir_label};
@@ -120,21 +120,32 @@ pub fn draw(f: &mut dyn Canvas, _snap: &crate::layout::WidgetSnapshot, _size: (f
     draw_text(f, l.texts[S::H_WEATHER], "天气", theme::RAIN_DIM);
     draw_text(f, l.texts[S::H_HILO], "高 / 低", theme::RAIN_DIM);
     draw_text(f, l.texts[S::H_POP], "概率", theme::RAIN_DIM);
-    for (i, d) in wx.days.iter().enumerate().take(3) {
-        let base = S::ROW0 + 5 * i;
-        draw_text(f, l.texts[base], &d.date, theme::RAIN_WHITE);
-        draw_text(
+    // 三日预报 = 编译期行模板 + 运行时行号×pitch，行数由数据决定。
+    let fc = &l.lists[0];
+    for (i, d) in wx.days.iter().enumerate().take(fc.capacity as usize) {
+        let dy = i as f32 * fc.pitch;
+        let base = fc.first_text as usize;
+        draw_text_at(f, l.texts[base], dy, &d.date, theme::RAIN_WHITE);
+        draw_text_at(
             f,
             l.texts[base + 1],
+            dy,
             &wmo_icon(d.code).to_string(),
             theme::RAIN_PINK,
         );
-        draw_text(f, l.texts[base + 2], wmo_phrase(d.code), theme::RAIN_WHITE);
+        draw_text_at(
+            f,
+            l.texts[base + 2],
+            dy,
+            wmo_phrase(d.code),
+            theme::RAIN_WHITE,
+        );
         let tl = format!("{}/{}", temp_label(d.hi), temp_label(d.lo));
-        draw_text(f, l.texts[base + 3], &tl, theme::RAIN_WHITE);
-        draw_text(f, l.texts[base + 4], &pop_text(d.pop), theme::RAIN_BLUE);
+        draw_text_at(f, l.texts[base + 3], dy, &tl, theme::RAIN_WHITE);
+        draw_text_at(f, l.texts[base + 4], dy, &pop_text(d.pop), theme::RAIN_BLUE);
         // 量条：轨道（白 30） + 填充（蓝 220，宽 = 槽宽×概率，最小 2）
-        let track = l.rects[R::GAUGE0 + i];
+        let mut track = l.rects[fc.first_rect as usize];
+        track.y += dy;
         // Lua 同款：有概率 → 只画蓝色量条；无概率/0% → 画整条淡色轨道。
         match d.pop {
             Some(p) if p > 0.0 => {

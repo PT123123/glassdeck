@@ -3,7 +3,7 @@
 //! 内容层——只依赖 [`super::super::canvas::Canvas`] 契约与 [`super::super::theme`]
 //! 样式常量，不知道窗口 / Win32 / D2D 的存在。
 
-use super::draw_text;
+use super::{draw_text, draw_text_at};
 use crate::canvas::Canvas;
 use crate::design::{rects::sleep as R, slots::sleep as S};
 use crate::layout::SleepNight;
@@ -178,10 +178,14 @@ pub fn draw(f: &mut dyn Canvas, snap: &WidgetSnapshot, _size: (f32, f32)) {
     draw_text(f, l.texts[S::REM], &v.rem_label, STAGE_REM);
     draw_text(f, l.texts[S::RECENT], "近 3 晚", theme::TEXT_DIM);
 
-    for (i, row) in v.rows.iter().enumerate() {
-        let base = S::ROW0 + 3 * i;
-        draw_text(f, l.texts[base], &row.date, theme::TEXT_BODY);
-        let track = l.rects[R::ROW_BAR0 + i];
+    // 近 3 晚 = 编译期行模板 + 行号×pitch
+    let list = &l.lists[0];
+    for (i, row) in v.rows.iter().enumerate().take(list.capacity as usize) {
+        let dy = i as f32 * list.pitch;
+        let base = list.first_text as usize;
+        draw_text_at(f, l.texts[base], dy, &row.date, theme::TEXT_BODY);
+        let mut track = l.rects[list.first_rect as usize];
+        track.y += dy;
         f.fill_rounded(
             track.x,
             track.y,
@@ -190,8 +194,8 @@ pub fn draw(f: &mut dyn Canvas, snap: &WidgetSnapshot, _size: (f32, f32)) {
             track.h / 2.0,
             STAGE_DEEP,
         );
-        draw_text(f, l.texts[base + 1], &row.hours, theme::TEXT_BRIGHT);
-        draw_text(f, l.texts[base + 2], &row.range, theme::TEXT_BODY);
+        draw_text_at(f, l.texts[base + 1], dy, &row.hours, theme::TEXT_BRIGHT);
+        draw_text_at(f, l.texts[base + 2], dy, &row.range, theme::TEXT_BODY);
     }
 }
 

@@ -100,6 +100,11 @@ pub fn draw_text(f: &mut dyn Canvas, b: crate::design::TextBox, s: &str, rgba: [
     if s.is_empty() {
         return;
     }
+    let s = if b.max_chars > 0 {
+        clamp_chars(s, b.max_chars as usize)
+    } else {
+        s
+    };
     use crate::design::Align;
     let width = match b.align {
         Align::Left => 0.0,
@@ -111,6 +116,26 @@ pub fn draw_text(f: &mut dyn Canvas, b: crate::design::TextBox, s: &str, rgba: [
         Align::Right => b.x + b.w - width,
     };
     f.text(x, b.y, s, b.size, b.bold, rgba);
+}
+
+/// 动态列表第 i 行：只做一次加法（槽位 y + i×pitch），不重新布局。
+pub fn draw_text_at(
+    f: &mut dyn Canvas,
+    mut b: crate::design::TextBox,
+    dy: f32,
+    s: &str,
+    rgba: [u8; 4],
+) {
+    b.y += dy;
+    draw_text(f, b, s, rgba);
+}
+
+/// 按字符数安全截断（构建期已按「最宽字符 = 1em」算出列能容纳的上限）。
+fn clamp_chars(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
 }
 
 // ================================================================ 测试
@@ -140,6 +165,13 @@ mod tests {
         // 跨 0 点：16:05 UTC → 次日 00:05
         let late = base + 3 * 3600 + 20 * 60;
         assert_eq!(local_hhmm(late * 1000), "00:05");
+    }
+
+    #[test]
+    fn clamp_chars_is_char_safe() {
+        assert_eq!(clamp_chars("今日碎片", 2), "今日");
+        assert_eq!(clamp_chars("abc", 9), "abc");
+        assert_eq!(clamp_chars("", 3), "");
     }
 
     #[test]

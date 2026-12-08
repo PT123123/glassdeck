@@ -48,6 +48,23 @@ pub struct TextBox {
     pub size: f32,
     pub bold: bool,
     pub align: Align,
+    /// >0 时运行时按字符数截断（构建期按「最宽字符 = 1em」算出的安全上限）。
+    /// 0 = 不截断。动态列表的定宽列用它，保证长进程名/歌名不会越界。
+    pub max_chars: u16,
+}
+
+/// 动态列表：行 0 的文字/矩形槽位直接复用 `Card.texts/rects` 里的连续区间，
+/// 运行时第 i 行 = 槽位 y + i×pitch。行数由数据决定（≤ capacity），
+/// 不做测量、不重新布局、不分配。
+#[derive(Clone, Copy, Debug)]
+pub struct ListSpec {
+    pub first_text: u16,
+    pub text_count: u16,
+    pub first_rect: u16,
+    pub rect_count: u16,
+    pub pitch: f32,
+    pub capacity: u16,
+    pub clip: Rect,
 }
 
 /// 一个静态矩形（分隔线、条形容器、图表槽位等）。
@@ -73,6 +90,8 @@ pub struct Card {
     pub points: &'static [(f32, f32)],
     /// 网格格子边长（仅今日碎片使用；0 = 不是网格卡片）。
     pub cell_size: f32,
+    /// 动态列表（进程表、歌词候选、菜单项……）。
+    pub lists: &'static [ListSpec],
 }
 
 // ================================================================ 度量
@@ -196,9 +215,9 @@ pub mod slots {
         pub const LIGHT: usize = 5;
         pub const REM: usize = 6;
         pub const RECENT: usize = 7;
-        /// 近 3 晚每行 3 个槽位：日期 / 时长 / 时段。
+        /// 近 3 晚的行模板：日期 / 时长 / 时段（1 行 × 3 槽）。
         pub const ROW0: usize = 8;
-        pub const N: usize = 17;
+        pub const N: usize = 11;
     }
 
     pub mod weather {
@@ -210,18 +229,19 @@ pub mod slots {
         pub const H_WEATHER: usize = 5;
         pub const H_HILO: usize = 6;
         pub const H_POP: usize = 7;
-        /// 三日预报：每行 5 个槽位（日期/图标/短语/温度/概率）。
+        /// 三日预报：只存 1 行模板（日期/图标/短语/温度/概率），
+        /// 运行时按列表行号重复。
         pub const ROW0: usize = 8;
         /// 信息格：湿度/雨量/风向/日出/日落/UV 共 6 对。
-        pub const INFO0: usize = 23;
-        pub const CHART_TITLE: usize = 35;
-        pub const PEAK: usize = 36;
+        pub const INFO0: usize = 13;
+        pub const CHART_TITLE: usize = 25;
+        pub const PEAK: usize = 26;
         /// 降水图 8 槽的概率标签。
-        pub const SLOT_PROB0: usize = 37;
+        pub const SLOT_PROB0: usize = 27;
         /// 降水图 8 槽的时间标签。
-        pub const SLOT_TIME0: usize = 45;
-        pub const FOOTER: usize = 53;
-        pub const N: usize = 54;
+        pub const SLOT_TIME0: usize = 35;
+        pub const FOOTER: usize = 43;
+        pub const N: usize = 44;
     }
 
     pub mod stock {
@@ -243,18 +263,18 @@ pub mod rects {
         pub const SEP1: usize = 1;
         pub const SEP2: usize = 2;
         pub const SEP3: usize = 3;
-        /// 3 条概率量条轨道。
+        /// 预报行的概率量条轨道（行模板，只有 1 条）。
         pub const GAUGE0: usize = 4;
         /// 8 个降水柱槽（x/宽固定，高度运行时按数据算）。
-        pub const BAR0: usize = 7;
-        pub const N: usize = 15;
+        pub const BAR0: usize = 5;
+        pub const N: usize = 13;
     }
 
     pub mod sleep {
         pub const STAGE_BAR: usize = 0;
-        /// 近 3 晚的时长条轨道。
+        /// 近 3 晚的时长条轨道（行模板，只有 1 条）。
         pub const ROW_BAR0: usize = 1;
-        pub const N: usize = 4;
+        pub const N: usize = 2;
     }
 
     pub mod stock {
@@ -275,6 +295,17 @@ pub struct BuiltCard {
     pub points: Vec<(f32, f32)>,
     pub cell_size: f32,
     pub keepouts: Vec<Rect>,
+    pub lists: Vec<BuiltList>,
+}
+
+pub struct BuiltList {
+    pub first_text: u16,
+    pub text_count: u16,
+    pub first_rect: u16,
+    pub rect_count: u16,
+    pub pitch: f32,
+    pub capacity: u16,
+    pub clip: Rect,
 }
 
 // ================================================================ 求解器
@@ -290,6 +321,7 @@ struct Builder<'a> {
     points: Vec<(f32, f32)>,
     cell_size: f32,
     keepouts: Vec<Rect>,
+    lists: Vec<BuiltList>,
 }
 
 impl<'a> Builder<'a> {
@@ -305,6 +337,7 @@ impl<'a> Builder<'a> {
             points: Vec::new(),
             cell_size: 0.0,
             keepouts: Vec::new(),
+            lists: Vec::new(),
         }
     }
 
@@ -348,10 +381,81 @@ impl<'a> Builder<'a> {
             size,
             bold,
             align,
+            max_chars: 0,
         });
         // 展示用的 `_label` 只是给调用点读的；真正度量的是 sample。
         debug_assert!(!_label.is_empty() || sample.is_empty());
         self.texts.len() - 1
+    }
+
+    /// 定宽文字槽（动态列表列）：`x` 是列左边界，`w` 是列宽；
+    /// `clip=true` 时按「最宽字符 = 1em」算出安全字符上限，运行时截断。
+    /// 这样进程名/歌名再长也不会侵入下一列，且不需要运行时测宽。
+    #[allow(clippy::too_many_arguments)]
+    fn text_fixed(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        align: Align,
+        size: f32,
+        bold: bool,
+        sample: &str,
+        clip: bool,
+    ) -> usize {
+        let x0 = self.px(x);
+        let x1 = self.px(x + w);
+        let w = (x1 - x0).max(1.0);
+        let y = self.px(y);
+        let h = self.m.line_height(size, bold);
+        let max_chars = if clip {
+            (w / size).floor().max(1.0) as u16
+        } else {
+            0
+        };
+        let _ = sample;
+        self.texts.push(TextBox {
+            x: x0,
+            y,
+            w,
+            h,
+            size,
+            bold,
+            align,
+            max_chars,
+        });
+        self.texts.len() - 1
+    }
+
+    /// 注册一个动态列表。`first_text/text_count`、`first_rect/rect_count`
+    /// 必须指向本卡里已经加好的连续槽位（行 0 的模板）。
+    #[allow(clippy::too_many_arguments)]
+    fn list(
+        &mut self,
+        first_text: usize,
+        text_count: usize,
+        first_rect: usize,
+        rect_count: usize,
+        pitch: f32,
+        capacity: usize,
+        clip: Rect,
+    ) -> usize {
+        let clip = Rect {
+            x: self.px(clip.x),
+            y: self.px(clip.y),
+            w: self.px(clip.x + clip.w) - self.px(clip.x),
+            h: self.px(clip.y + clip.h) - self.px(clip.y),
+        };
+        self.lists.push(BuiltList {
+            first_text: first_text as u16,
+            text_count: text_count as u16,
+            first_rect: first_rect as u16,
+            rect_count: rect_count as u16,
+            pitch: self.px(pitch),
+            capacity: capacity as u16,
+            clip,
+        });
+        self.lists.len() - 1
     }
 
     /// 静态矩形：四条边都吸附到设备像素。
@@ -385,6 +489,7 @@ impl<'a> Builder<'a> {
             points: self.points,
             cell_size: self.cell_size,
             keepouts: self.keepouts,
+            lists: self.lists,
         }
     }
 }
@@ -473,26 +578,36 @@ fn sleep(scale: f32, m: &dyn Metrics) -> BuiltCard {
     b.text(230.0, 140.0, Align::Left, "23h59分", 10.0, true, "23h59分");
     b.text(18.0, 168.0, Align::Left, "近 3 晚", 9.0, false, "近 3 晚");
 
-    let rows = [192.0f32, 216.0, 240.0];
-    for y in rows {
-        b.text(18.0, y, Align::Left, "12-08", 9.0, false, "12-08");
-        b.text(166.0, y, Align::Left, "23h59分", 10.0, true, "23h59分");
-        b.text(
-            342.0,
-            y,
-            Align::Right,
-            "23:59 → 23:59",
-            8.0,
-            false,
-            "23:59 → 23:59",
-        );
-        b.points.push((18.0, y));
-    }
+    // 近 3 晚：只放 1 行模板，运行时按列表行号重复。
+    let row_y = 192.0;
+    b.text(18.0, row_y, Align::Left, "12-08", 9.0, false, "12-08");
+    b.text(166.0, row_y, Align::Left, "23h59分", 10.0, true, "23h59分");
+    b.text(
+        342.0,
+        row_y,
+        Align::Right,
+        "23:59 → 23:59",
+        8.0,
+        false,
+        "23:59 → 23:59",
+    );
 
     b.rect(18.0, 120.0, 300.0, 10.0);
-    for y in rows {
-        b.rect(62.0, y + 6.0, 96.0, 7.0);
-    }
+    b.rect(62.0, row_y + 6.0, 96.0, 7.0);
+    b.list(
+        slots::sleep::ROW0,
+        3,
+        rects::sleep::ROW_BAR0,
+        1,
+        24.0,
+        3,
+        Rect {
+            x: 0.0,
+            y: 186.0,
+            w: 360.0,
+            h: 72.0,
+        },
+    );
 
     b.finish(slots::sleep::N)
 }
@@ -504,8 +619,6 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let mut b = Builder::new("weather", w, h, scale, m);
 
     const RIGHT: f32 = 304.0;
-    let fc_rows = [116.0f32, 142.0, 168.0];
-    let gauge_rows = [131.0f32, 157.0, 183.0];
     let info_rows = [200.0f32, 217.0, 234.0];
     let slot_cx = [34.0f32, 70.0, 106.0, 142.0, 178.0, 214.0, 250.0, 286.0];
 
@@ -536,29 +649,43 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     b.text(94.0, 98.0, Align::Left, "天气", 9.0, false, "天气");
     b.text(262.0, 98.0, Align::Right, "高 / 低", 9.0, false, "高 / 低");
     b.text(RIGHT, 98.0, Align::Right, "概率", 9.0, false, "概率");
-    for &y in &fc_rows {
-        b.text(16.0, y, Align::Left, "12/08", 10.0, false, "12/08");
-        b.text(64.0, y - 2.0, Align::Left, "☀", 15.0, false, "☀");
-        b.text(
-            94.0,
-            y,
-            Align::Left,
-            "强雷暴伴冰雹",
-            10.0,
-            false,
-            "强雷暴伴冰雹",
-        );
-        b.text(
-            184.0,
-            y + 1.0,
-            Align::Left,
-            "99.9/99.9",
-            9.0,
-            false,
-            "99.9/99.9",
-        );
-        b.text(RIGHT, y, Align::Right, "100%", 10.0, false, "100%");
-    }
+    // 三日预报：只放 1 行模板（5 个文字 + 1 条量条轨道）。
+    let y = 116.0;
+    b.text(16.0, y, Align::Left, "12/08", 10.0, false, "12/08");
+    b.text(64.0, y - 2.0, Align::Left, "☀", 15.0, false, "☀");
+    b.text(
+        94.0,
+        y,
+        Align::Left,
+        "强雷暴伴冰雹",
+        10.0,
+        false,
+        "强雷暴伴冰雹",
+    );
+    b.text(
+        184.0,
+        y + 1.0,
+        Align::Left,
+        "99.9/99.9",
+        9.0,
+        false,
+        "99.9/99.9",
+    );
+    b.text(RIGHT, y, Align::Right, "100%", 10.0, false, "100%");
+    b.list(
+        slots::weather::ROW0,
+        5,
+        rects::weather::GAUGE0,
+        1,
+        26.0,
+        3,
+        Rect {
+            x: 0.0,
+            y: 112.0,
+            w: 320.0,
+            h: 84.0,
+        },
+    );
 
     // ---- 信息格：湿度/雨量/风向 | 日出/日落/UV ----
     let left = [
@@ -617,9 +744,7 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     b.rect(16.0, 92.0, 288.0, 1.0); // SEP1
     b.rect(16.0, 192.0, 288.0, 1.0); // SEP2
     b.rect(16.0, 254.0, 288.0, 1.0); // SEP3
-    for &gy in &gauge_rows {
-        b.rect(272.0, gy, 32.0, 3.0);
-    }
+    b.rect(272.0, 131.0, 32.0, 3.0);
     for &cx in &slot_cx {
         b.rect(cx - 9.0, 294.0, 18.0, 36.0);
     }
@@ -686,6 +811,247 @@ fn stock(scale: f32, m: &dyn Metrics) -> BuiltCard {
     b.finish(slots::stock::N)
 }
 
+// ---------------------------------------------------------------- 未来插件：系统监控（任务管理器式动态表）
+
+/// SystemDash 的 GlassDeck 版布局蓝图（0..1.0 设计稿）。
+///
+/// 900×1140：顶部工具栏 + 4 张 430×120 折线卡 + 24 行动态进程表。
+/// 进程表只声明 **1 行模板**（6 列），`capacity=24`、`pitch=18`；
+/// 运行时按排名取前 N 行、行号×18 平移即可。列宽固定 + `max_chars`
+/// 截断，进程名再长也不会串列。
+pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
+    let (w, h) = (900.0, 1140.0);
+    let mut b = Builder::new("sysdash", w, h, scale, m);
+
+    // ---- 顶部工具栏 ----
+    b.text_fixed(
+        14.0,
+        8.0,
+        300.0,
+        Align::Left,
+        12.0,
+        true,
+        "● 系统监控",
+        false,
+    );
+    for (i, label) in [
+        "1s",
+        "2s",
+        "5s",
+        "排序·CPU",
+        "窗口",
+        "15s",
+        "30s",
+        "60s",
+        "刷新",
+    ]
+    .iter()
+    .enumerate()
+    {
+        b.text_fixed(
+            350.0 + i as f32 * 52.0,
+            8.0,
+            46.0,
+            Align::Center,
+            9.0,
+            false,
+            label,
+            false,
+        );
+    }
+    b.text_fixed(
+        640.0,
+        34.0,
+        246.0,
+        Align::Right,
+        9.0,
+        false,
+        "每 2s 刷新 · 24 个进程 · CPU 排序",
+        false,
+    );
+    b.text_fixed(14.0, 68.0, 200.0, Align::Left, 12.0, true, "进程", false);
+
+    // ---- 4 张折线卡 ----
+    let cards = [
+        (14.0f32, 96.0f32, "处理器", "100%"),
+        (456.0, 96.0, "内存", "100%"),
+        (14.0, 224.0, "磁盘", "999 MB/s"),
+        (456.0, 224.0, "网络", "999 Mb/s"),
+    ];
+    for &(x, y, label, _value) in &cards {
+        b.rect(x, y, 430.0, 120.0);
+        b.rect(x + 10.0, y + 26.0, 410.0, 84.0);
+        for gy in [47.0f32, 68.0, 89.0] {
+            b.rect(x + 10.0, y + gy, 410.0, 1.0);
+        }
+        b.text_fixed(
+            x + 10.0,
+            y + 6.0,
+            200.0,
+            Align::Left,
+            10.0,
+            true,
+            label,
+            false,
+        );
+        b.text_fixed(
+            x + 210.0,
+            y + 6.0,
+            210.0,
+            Align::Right,
+            10.0,
+            false,
+            "99.9%",
+            false,
+        );
+        b.text_fixed(
+            x + 13.0,
+            y + 28.0,
+            60.0,
+            Align::Left,
+            8.0,
+            false,
+            "100%",
+            false,
+        );
+        b.text_fixed(
+            x + 13.0,
+            y + 95.0,
+            90.0,
+            Align::Left,
+            8.0,
+            false,
+            "-30s",
+            false,
+        );
+        b.text_fixed(
+            x + 330.0,
+            y + 95.0,
+            90.0,
+            Align::Right,
+            8.0,
+            false,
+            "现在",
+            false,
+        );
+    }
+
+    // ---- 进程表 ----
+    let heads = [
+        (14.0f32, 250.0, "名称"),
+        (274.0, 90.0, "CPU"),
+        (374.0, 90.0, "内存"),
+        (474.0, 90.0, "GPU"),
+        (584.0, 100.0, "IO"),
+        (694.0, 192.0, "说明"),
+    ];
+    for &(x, cw, label) in &heads {
+        b.text_fixed(x, 590.0, cw, Align::Left, 8.0, false, label, false);
+    }
+
+    // 行模板（只有第 0 行；其余运行时按 pitch 平移）
+    let row_text = b.texts.len();
+    b.text_fixed(14.0, 612.0, 250.0, Align::Left, 9.0, false, "进程名", true);
+    b.text_fixed(274.0, 612.0, 90.0, Align::Left, 9.0, false, "99.9%", true);
+    b.text_fixed(374.0, 612.0, 90.0, Align::Left, 9.0, false, "999 MB", true);
+    b.text_fixed(474.0, 612.0, 90.0, Align::Left, 9.0, false, "99.9%", true);
+    b.text_fixed(
+        584.0,
+        612.0,
+        100.0,
+        Align::Left,
+        9.0,
+        false,
+        "999 MB/s",
+        true,
+    );
+    b.text_fixed(694.0, 612.0, 192.0, Align::Left, 9.0, false, "浏览器", true);
+    let row_rect = b.rects.len();
+    b.rect(14.0, 612.0, 872.0, 18.0);
+    b.list(
+        row_text,
+        6,
+        row_rect,
+        1,
+        18.0,
+        24,
+        Rect {
+            x: 0.0,
+            y: 606.0,
+            w: 900.0,
+            h: 470.0, // 预留 125%/150% 档位 pitch 吸附后的累计增量
+        },
+    );
+    b.text_fixed(
+        14.0,
+        1086.0,
+        500.0,
+        Align::Left,
+        9.0,
+        false,
+        "24 个进程 · 按 CPU 使用率排序",
+        false,
+    );
+
+    b.finish(45)
+}
+
+// ---------------------------------------------------------------- 未来插件：桌面歌词
+
+/// MusicLyrics 的布局蓝图：560×150，封面 + 歌名/歌手/时间 + 进度条 + 三行歌词。
+/// 歌词是长文本，槽位用定宽 + `max_chars` 截断（运行时零测量）。
+pub fn lyrics_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
+    let (w, h) = (560.0, 150.0);
+    let mut b = Builder::new("lyrics", w, h, scale, m);
+
+    b.rect(16.0, 13.0, 60.0, 60.0); // 封面
+    b.text_fixed(88.0, 13.0, 340.0, Align::Left, 13.0, false, "歌名", true);
+    b.text_fixed(88.0, 35.0, 340.0, Align::Left, 10.0, false, "歌手", true);
+    b.text_fixed(
+        436.0,
+        35.0,
+        108.0,
+        Align::Right,
+        9.0,
+        false,
+        "3:45 / 4:20",
+        false,
+    );
+    b.rect(16.0, 55.0, 528.0, 2.0); // 进度轨道
+    b.text_fixed(
+        16.0,
+        78.0,
+        528.0,
+        Align::Center,
+        15.0,
+        true,
+        "这一行是当前歌词，最长可能很长很长很长",
+        true,
+    );
+    b.text_fixed(
+        16.0,
+        100.0,
+        528.0,
+        Align::Center,
+        11.0,
+        false,
+        "下一行歌词同样可能很长很长很长",
+        true,
+    );
+    b.text_fixed(
+        16.0,
+        118.0,
+        528.0,
+        Align::Center,
+        10.0,
+        false,
+        "再下一行歌词",
+        true,
+    );
+
+    b.finish(6)
+}
+
 // ================================================================ 构建期校验
 
 /// 校验一张卡：越界、文字槽位互相重叠、文字侵入 keepout、网格越界/重叠。
@@ -728,6 +1094,94 @@ pub fn validate(c: &BuiltCard) -> Vec<String> {
                 "{}: rect#{k} out of card: ({:.1},{:.1} {:.1}x{:.1})",
                 c.id, r.x, r.y, r.w, r.h
             ));
+        }
+    }
+    for (li, list) in c.lists.iter().enumerate() {
+        let ti = list.first_text as usize;
+        let tc = list.text_count as usize;
+        let ri = list.first_rect as usize;
+        let rc = list.rect_count as usize;
+        if ti + tc > c.texts.len() || ri + rc > c.rects.len() || list.capacity == 0 {
+            errs.push(format!("{}: list#{li} has invalid slot range", c.id));
+            continue;
+        }
+        let clip = list.clip;
+        if clip.x < -eps
+            || clip.y < -eps
+            || clip.x + clip.w > c.w + eps
+            || clip.y + clip.h > c.h + eps
+        {
+            errs.push(format!(
+                "{}: list#{li} clip out of card: ({:.1},{:.1} {:.1}x{:.1})",
+                c.id, clip.x, clip.y, clip.w, clip.h
+            ));
+        }
+        // 行模板高度不得超过行距
+        let top = c.texts[ti..ti + tc]
+            .iter()
+            .map(|t| t.y)
+            .fold(f32::MAX, f32::min);
+        let bottom = c.texts[ti..ti + tc]
+            .iter()
+            .map(|t| t.y + t.h)
+            .fold(f32::MIN, f32::max);
+        if bottom - top > list.pitch + eps {
+            errs.push(format!(
+                "{}: list#{li} row template {:.1}px taller than pitch {:.1}px",
+                c.id,
+                bottom - top,
+                list.pitch
+            ));
+        }
+        // 静态文字不得侵入列表的裁剪区
+        for (j, t) in c.texts.iter().enumerate() {
+            if (ti..ti + tc).contains(&j) {
+                continue;
+            }
+            if overlaps((t.x, t.y, t.w, t.h), (clip.x, clip.y, clip.w, clip.h)) {
+                errs.push(format!("{}: text#{j} intrudes list#{li} clip", c.id));
+            }
+        }
+        for i in 0..list.capacity as usize {
+            let dy = i as f32 * list.pitch;
+            for (k, t) in c.texts[ti..ti + tc].iter().enumerate() {
+                let y = t.y + dy;
+                if t.x < clip.x - eps
+                    || t.x + t.w > clip.x + clip.w + eps
+                    || y < clip.y - eps
+                    || y + t.h > clip.y + clip.h + eps
+                {
+                    errs.push(format!(
+                        "{}: list#{li} row{i} text{k} outside clip at ({:.1},{:.1})",
+                        c.id, t.x, y
+                    ));
+                }
+            }
+            for (k, r) in c.rects[ri..ri + rc].iter().enumerate() {
+                let y = r.y + dy;
+                if r.x < clip.x - eps
+                    || r.x + r.w > clip.x + clip.w + eps
+                    || y < clip.y - eps
+                    || y + r.h > clip.y + clip.h + eps
+                {
+                    errs.push(format!("{}: list#{li} row{i} rect{k} outside clip", c.id));
+                }
+            }
+            if i > 0 {
+                // 行内文字互不重叠（行 0 已由全局校验覆盖）
+                for a in 0..tc {
+                    for b in (a + 1)..tc {
+                        let ta = &c.texts[ti + a];
+                        let tb = &c.texts[ti + b];
+                        if overlaps((ta.x, ta.y + dy, ta.w, ta.h), (tb.x, tb.y + dy, tb.w, tb.h)) {
+                            errs.push(format!(
+                                "{}: list#{li} row{i} text#{a} overlaps text#{b}",
+                                c.id
+                            ));
+                        }
+                    }
+                }
+            }
         }
     }
     if c.cell_size > 0.0 {
@@ -819,6 +1273,25 @@ mod tests {
                     t.x + t.w
                 );
             }
+        }
+    }
+
+    #[test]
+    fn future_plugin_plans_validate() {
+        let m = metrics();
+        for &scale in &SCALES {
+            for card in [sysdash_plan(scale, &m), lyrics_plan(scale, &m)] {
+                let errs = validate(&card);
+                assert!(errs.is_empty(), "{} @{scale}: {errs:#?}", card.id);
+            }
+            let sys = sysdash_plan(scale, &m);
+            assert_eq!(sys.lists.len(), 1);
+            assert_eq!(sys.lists[0].capacity, 24);
+            assert_eq!(sys.lists[0].text_count, 6);
+            // 进程名/说明列必须有截断上限，避免长名字串列
+            let row = sys.lists[0].first_text as usize;
+            assert!(sys.texts[row].max_chars > 0);
+            assert!(sys.texts[row + 5].max_chars > 0);
         }
     }
 

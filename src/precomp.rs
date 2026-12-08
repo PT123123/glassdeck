@@ -49,9 +49,15 @@ mod tests {
         for t in WEATHER {
             assert_eq!(t.texts.len(), crate::design::slots::weather::N);
             assert_eq!(t.points.len(), 8);
+            assert_eq!(t.lists.len(), 1);
+            assert_eq!(t.lists[0].capacity, 3);
+            assert_eq!(t.lists[0].text_count, 5);
         }
         for t in SLEEP {
             assert_eq!(t.texts.len(), crate::design::slots::sleep::N);
+            assert_eq!(t.lists.len(), 1);
+            assert_eq!(t.lists[0].capacity, 3);
+            assert_eq!(t.lists[0].text_count, 3);
         }
         for t in STOCK {
             assert_eq!(t.texts.len(), crate::design::slots::stock::N);
