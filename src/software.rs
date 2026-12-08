@@ -100,13 +100,7 @@ impl Canvas for SoftwareCanvas<'_> {
         let y1 = ((py + ph).ceil() as usize).min(self.h);
         for yy in y0..y1 {
             for xx in x0..x1 {
-                let d = Self::sdf(
-                    xx as f32 + 0.5 - cx,
-                    yy as f32 + 0.5 - cy,
-                    hw,
-                    hh,
-                    pr,
-                );
+                let d = Self::sdf(xx as f32 + 0.5 - cx, yy as f32 + 0.5 - cy, hw, hh, pr);
                 let cov = (0.5 - d).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     blend(self.buf, (yy * self.w + xx) * 4, rgba, cov);
@@ -162,17 +156,117 @@ impl Canvas for SoftwareCanvas<'_> {
     fn text(&mut self, x: f32, y: f32, s: &str, size: f32, bold: bool, rgba: [u8; 4]) {
         // 直接 blit 预栅格化字形（与 GPU 版同一图集）
         self.atlas.blit(
-            self.buf,
-            self.w,
-            self.h,
-            x,
-            y,
-            s,
-            size,
-            bold,
-            rgba,
-            self.scale,
+            self.buf, self.w, self.h, x, y, s, size, bold, rgba, self.scale,
         );
+    }
+
+    fn stroke_polyline(&mut self, pts: &[(f32, f32)], rgba: [u8; 4], width: f32) {
+        if rgba[3] == 0 || pts.len() < 2 {
+            return;
+        }
+        let s = self.scale;
+        let t = width * s;
+        // 物理坐标下的折线
+        let p: Vec<(f32, f32)> = pts.iter().map(|q| (q.0 * s, q.1 * s)).collect();
+        // 沿线段步进、盖边长 t 的方块：1.6px 级别宽度的折线，方块拼接连成
+        // 平滑粗线（抗锯齿由 SDF 风格的覆盖率近似承担，视觉上与 D2D 一致）。
+        let step = 0.5;
+        let half = t / 2.0;
+        for seg in p.windows(2) {
+            let (x0, y0) = seg[0];
+            let (x1, y1) = seg[1];
+            let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+            let n = ((len / step).ceil() as usize).max(1);
+            for k in 0..=n {
+                let u = k as f32 / n as f32;
+                let cx = x0 + (x1 - x0) * u;
+                let cy = y0 + (y1 - y0) * u;
+                self.stamp(cx, cy, half, rgba);
+            }
+        }
+    }
+
+    fn fill_area_gradient(
+        &mut self,
+        pts: &[(f32, f32)],
+        bottom_y: f32,
+        top: [u8; 4],
+        bottom: [u8; 4],
+    ) {
+        if pts.len() < 2 {
+            return;
+        }
+        let s = self.scale;
+        let p: Vec<(f32, f32)> = pts.iter().map(|q| (q.0 * s, q.1 * s)).collect();
+        let yb = bottom_y * s;
+        let mut poly = p.clone();
+        poly.push((p.last().unwrap().0, yb));
+        poly.push((p.first().unwrap().0, yb));
+
+        let y_min = p.iter().map(|q| q.1).fold(f32::MAX, f32::min);
+        let y_min = y_min.min(yb);
+        let y_max = yb;
+        let span = (y_max - y_min).max(1.0);
+
+        let yy0 = (y_min.floor() as i32).max(0);
+        let yy1 = ((y_max.ceil() as i32) as usize).min(self.h) as i32;
+        for yy in yy0..yy1 {
+            // 偶奇扫描线求交
+            let mut xs: Vec<f32> = Vec::with_capacity(8);
+            for seg in poly.windows(2) {
+                let (xa, ya) = seg[0];
+                let (xb, yb2) = seg[1];
+                if (ya <= yy as f32 && yb2 > yy as f32) || (yb2 <= yy as f32 && ya > yy as f32) {
+                    let t = (yy as f32 - ya) / (yb2 - ya);
+                    xs.push(xa + (xb - xa) * t);
+                }
+            }
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            // 渐变插值系数（物理行）
+            let tt = ((yy as f32 - y_min) / span).clamp(0.0, 1.0);
+            let mut col = [0u8; 4];
+            for ch in 0..4 {
+                col[ch] = (top[ch] as f32 + (bottom[ch] as f32 - top[ch] as f32) * tt) as u8;
+            }
+            for pair in xs.chunks(2) {
+                if pair.len() < 2 {
+                    break;
+                }
+                let x0 = pair[0].max(0.0).ceil() as usize;
+                let x1 = ((pair[1]).floor() as usize).min(self.w);
+                for xx in x0..x1 {
+                    blend(self.buf, (yy as usize * self.w + xx) * 4, col, 1.0);
+                }
+            }
+        }
+    }
+}
+
+impl SoftwareCanvas<'_> {
+    /// 在物理坐标 `(cx, cy)` 处盖一个边长 `2*half` 的实心方块（带 0.5px
+    /// 软边）。折线描边的基本笔画。
+    fn stamp(&mut self, cx: f32, cy: f32, half: f32, rgba: [u8; 4]) {
+        let x0 = ((cx - half).floor() as i32).max(0);
+        let x1 = ((cx + half).ceil() as usize).min(self.w) as i32;
+        let y0 = ((cy - half).floor() as i32).max(0);
+        let y1 = ((cy + half).ceil() as usize).min(self.h) as i32;
+        for yy in y0..y1 {
+            // 0.5px 软边：像素中心到方块边的距离 clamp
+            let dy = (yy as f32 + 0.5 - cy).abs();
+            let cov_y = (half - dy + 0.5).clamp(0.0, 1.0);
+            for xx in x0..x1 {
+                let dx = (xx as f32 + 0.5 - cx).abs();
+                let cov = (cov_y * (half - dx + 0.5).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    blend(
+                        self.buf,
+                        (yy as usize * self.w + xx as usize) * 4,
+                        rgba,
+                        cov,
+                    );
+                }
+            }
+        }
     }
 }
 

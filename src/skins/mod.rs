@@ -62,7 +62,8 @@ pub static SKINS: &[SkinSpec] = &[
     SkinSpec {
         id: "weather",
         title: "天气",
-        size: (200.0, 150.0),
+        // WeatherDetailed.ini 同款尺寸（CardW=320 / CardH=372）
+        size: (320.0, 372.0),
         default_pos: (1460, 70),
         title_click_w: 40.0,
         draw: weather::draw,
@@ -70,8 +71,9 @@ pub static SKINS: &[SkinSpec] = &[
     SkinSpec {
         id: "stock",
         title: "行情",
-        size: (220.0, 170.0),
-        default_pos: (1460, 260),
+        // Stock ini 同款尺寸（CardW=250 / CardH=165）
+        size: (250.0, 165.0),
+        default_pos: (1460, 470),
         title_click_w: 40.0,
         draw: stock::draw,
     },
@@ -113,6 +115,11 @@ pub fn text_est_width(text: &str, font_size: f32) -> f32 {
 /// 右对齐文本的起点 x：右边缘 - 估宽。
 pub fn right_x(text: &str, font_size: f32, right_edge: f32) -> f32 {
     right_edge - text_est_width(text, font_size)
+}
+
+/// 居中文本的起点 x。
+pub fn center_x(text: &str, font_size: f32, center: f32) -> f32 {
+    center - text_est_width(text, font_size) / 2.0
 }
 
 // ================================================================ 测试

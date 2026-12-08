@@ -14,23 +14,24 @@ use std::sync::Mutex;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, HDC, MonitorFromPoint, MonitorFromRect, MONITOR_DEFAULTTONULL,
-    MONITOR_DEFAULTTOPRIMARY, ScreenToClient,
-};
 use windows::Win32::Graphics::Gdi::BLENDFUNCTION;
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, MonitorFromPoint, MonitorFromRect, ScreenToClient, HDC, MONITOR_DEFAULTTONULL,
+    MONITOR_DEFAULTTOPRIMARY,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetWindowLongPtrW,
-    GetWindowRect, LoadCursorW, PeekMessageW, RegisterClassW, SetWindowLongPtrW, SetWindowPos,
-    TranslateMessage, UpdateLayeredWindow, MsgWaitForMultipleObjectsEx,
-    MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS, QS_ALLINPUT, CREATESTRUCTW, GWLP_USERDATA, IDC_ARROW,
-    MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    GetWindowRect, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassW,
+    SetWindowLongPtrW, SetWindowPos, TranslateMessage, UpdateLayeredWindow, CREATESTRUCTW,
+    GWLP_USERDATA, IDC_ARROW, MA_NOACTIVATE, MSG, MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS,
+    PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOVE, WM_NCCREATE, WM_NCHITTEST,
-    WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE,
+    WM_NCHITTEST, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use super::skins::{self, DRAG_H};
@@ -65,6 +66,16 @@ static SHELL_TRANSITION: AtomicBool = AtomicBool::new(false);
 /// 拖动/移动后待落盘的位置：(皮肤索引, 物理屏幕坐标)。
 /// 平台层不关心具体是哪块皮肤——引擎按 `SKINS[index].id` 写入持久化。
 static MOVED: Mutex<Vec<(usize, (i32, i32))>> = Mutex::new(Vec::new());
+
+/// 悬停在卡片上的滚轮滚动量（正值 = 上滚）。引擎取出后交给皮肤语义
+/// （行情卡：切 分时↔日K）。Windows「滚动非活动窗口」开启时（Win10
+/// 1803+ 默认开），无焦点卡片也能收到 WM_MOUSEWHEEL。
+static WHEEL: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
+
+/// 取走本轮全部滚轮事件（皮肤索引, 滚动量）。
+pub fn take_wheel_events() -> Vec<(usize, i32)> {
+    std::mem::take(&mut WHEEL.lock().unwrap())
+}
 
 #[derive(Clone, Copy)]
 struct DragState {
@@ -295,7 +306,9 @@ pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
             eprintln!("platform: accent acrylic not available");
         }
         // Win11 原生圆角（blur 跟随裁剪）
-        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -472,9 +485,7 @@ pub fn retire_legacy_instances() {
 
     fn norm_path(p: &str) -> String {
         let p = p.replace('/', "\\");
-        p.strip_prefix("\\\\?\\")
-            .unwrap_or(&p)
-            .to_ascii_lowercase()
+        p.strip_prefix("\\\\?\\").unwrap_or(&p).to_ascii_lowercase()
     }
 }
 
@@ -499,7 +510,7 @@ pub fn scale_at(x: i32, y: i32) -> f32 {
     let _ = unsafe {
         windows::Win32::UI::HiDpi::GetDpiForMonitor(
             mon,
-            windows::Win32::UI::HiDpi::MONITOR_DPI_TYPE(0) /* MDT_EFFECTIVE_DPI */,
+            windows::Win32::UI::HiDpi::MONITOR_DPI_TYPE(0), /* MDT_EFFECTIVE_DPI */
             &mut dx,
             &mut dy,
         )
@@ -581,11 +592,8 @@ unsafe extern "system" fn widget_wndproc(
 ) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = lparam.0 as *const CREATESTRUCTW;
-        SetWindowLongPtrW(
-            hwnd,
-            GWLP_USERDATA,
-            unsafe { (*cs).lpCreateParams } as isize,
-        );
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, unsafe { (*cs).lpCreateParams }
+            as isize);
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     let idx = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -731,12 +739,18 @@ unsafe extern "system" fn widget_wndproc(
             LRESULT(0)
         }
         // 「显示桌面 / Win+D」会向窗口发最小化命令：拒绝，位置就不会被动。
-        windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND
-            if (wparam.0 & 0xFFF0) == 0xF020 => // SC_MINIMIZE
+        windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND if (wparam.0 & 0xFFF0) == 0xF020 =>
+        // SC_MINIMIZE
         {
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEWHEEL => {
+            // 高字 = 滚动量（120 的倍数）。只入队，语义由引擎/皮肤决定。
+            let delta = (wparam.0 >> 16) as u16 as i16 as i32;
+            WHEEL.lock().unwrap().push((idx.max(0) as usize, delta));
+            LRESULT(0)
+        }
         WM_RBUTTONUP | WM_CONTEXTMENU => {
             // 右键菜单：弹出即阻塞（内部泵消息），选中项进 context_menu 队列，
             // 引擎主循环执行。统一用光标的屏幕坐标（WM_CONTEXTMENU 的
@@ -754,10 +768,9 @@ unsafe extern "system" fn widget_wndproc(
             if !wp.is_null()
                 && READY.load(Ordering::Relaxed)
                 && DRAG.lock().unwrap().map(|d| d.hwnd) != Some(hwnd)
-                && (unsafe { (*wp).flags }
-                    & windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE)
-                    .0
-                    == 0 // SWP_NOMOVE 未置位 = 要挪
+                && (unsafe { (*wp).flags } & windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE).0
+                    == 0
+            // SWP_NOMOVE 未置位 = 要挪
             {
                 let mut block = SHELL_TRANSITION.load(Ordering::Relaxed);
                 let (nx, ny) = unsafe { ((*wp).x, (*wp).y) };
@@ -777,8 +790,8 @@ unsafe extern "system" fn widget_wndproc(
                 if block {
                     eprintln!("platform: blocked external move to ({nx},{ny})");
                     unsafe {
-                        (*wp).flags = (*wp).flags
-                            | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+                        (*wp).flags =
+                            (*wp).flags | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
                     }
                 }
             }
@@ -884,9 +897,7 @@ pub fn card_window_count() -> usize {
 /// 卡片相对普通窗口的 z 序，表现为组件盖在恢复后的最大化窗口上。
 pub fn place_above_desktop(host: isize) {
     use windows::Win32::Foundation::HWND as WHwnd;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindow, GW_HWNDPREV, HWND_BOTTOM,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV, HWND_BOTTOM};
     if host == 0 {
         return;
     }
@@ -956,9 +967,9 @@ pub fn place_topmost() {
 
 /// 点标题时启动/唤醒宿主程序（路径来自 `--host` 参数，框架不依赖宿主）。
 fn launch_host() {
+    use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
-    use windows::core::PCWSTR;
     let Some(cfg) = crate::CONFIG.get() else {
         return;
     };
@@ -967,9 +978,7 @@ fn launch_host() {
     };
     unsafe {
         let verb: Vec<u16> = "open\0".encode_utf16().collect();
-        let path: Vec<u16> = format!("{}\0", host.display())
-            .encode_utf16()
-            .collect();
+        let path: Vec<u16> = format!("{}\0", host.display()).encode_utf16().collect();
         let r = ShellExecuteW(
             hwnd_of_any_card(),
             PCWSTR(verb.as_ptr()),

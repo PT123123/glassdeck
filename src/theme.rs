@@ -41,8 +41,31 @@ pub const STAGE_LIGHT: [u8; 4] = [167, 139, 250, 255];
 pub const STAGE_REM: [u8; 4] = [57, 214, 176, 255];
 
 /// 行情涨跌配色（中国习惯：**涨红跌绿**，与欧美相反）。
-pub const UP_RED: [u8; 4] = [255, 96, 92, 255];
-pub const DOWN_GREEN: [u8; 4] = [74, 205, 128, 255];
+// ---- Rainmeter 皮肤同款调色（stock.rs / weather.rs 按 ini 抄的取色）----
+
+/// 天气图标 / 模式标签的粉色（ini: Pink=255,168,196）。
+pub const RAIN_PINK: [u8; 4] = [255, 168, 196, 255];
+/// 大号温度 / 概率的蓝色（ini: Blue=126,203,255）。
+pub const RAIN_BLUE: [u8; 4] = [126, 203, 255, 255];
+/// 正文白（ini: White=232,240,250）。
+pub const RAIN_WHITE: [u8; 4] = [232, 240, 250, 255];
+/// 天气短语（ini: Red=255,240,240）。
+pub const RAIN_RED: [u8; 4] = [255, 240, 240, 255];
+/// 次要文字（ini: Dim=198,214,234）。
+pub const RAIN_DIM: [u8; 4] = [198, 214, 234, 255];
+/// 分隔线（ini: Sep=255,255,255,45）。
+pub const RAIN_SEP: [u8; 4] = [255, 255, 255, 45];
+/// 行情涨 / 跌 / 平（ini: UpColor / DownColor / FlatColor）。
+pub const STOCK_UP: [u8; 4] = [255, 100, 115, 255];
+pub const STOCK_DOWN: [u8; 4] = [45, 215, 160, 255];
+pub const STOCK_FLAT: [u8; 4] = [210, 220, 235, 255];
+/// 行情卡玻璃底 / 描边（ini: CardFill=246,250,255,42 / CardStroke=255,255,255,110）。
+pub const STOCK_CARD_BG: [u8; 4] = [246, 250, 255, 42];
+pub const STOCK_CARD_BORDER: [u8; 4] = [255, 255, 255, 110];
+/// 天气卡底 / 描边（ini: CardFill=12,18,28,0——透明，靠 FrostedGlass 亚克力；
+/// layered 模式没有系统模糊，alpha 提到 ~110 保证文字可读）。
+pub const WX_CARD_BG: [u8; 4] = [12, 18, 28, 110];
+pub const WX_CARD_BORDER: [u8; 4] = [255, 255, 255, 70];
 
 // ================================================================ 字体
 

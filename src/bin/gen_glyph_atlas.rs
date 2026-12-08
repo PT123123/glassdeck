@@ -30,15 +30,16 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget,
+    D2D1CreateFactory, ID2D1DCRenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_METRICS,
-    DWRITE_WORD_WRAPPING_NO_WRAP, IDWriteFactory, IDWriteTextFormat,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -46,37 +47,60 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HGDIOBJ,
 };
 
-/// 与 widget_skins.rs 的 FONT_FAMILY 保持一致。
+/// 与 theme.rs 的 FONT_FAMILY 保持一致。
 const FONT_FAMILY: &str = "Microsoft YaHei UI";
-/// 皮肤里实际用到的全部字号（96dpi 逻辑像素）。
-const SIZES: [i32; 6] = [8, 9, 10, 11, 12, 30];
+/// 天气图标字体（☀⛅☁≋☂❄⚡ 只在这套字体里，雅黑没有全套）。
+const ICON_FAMILY: &str = "Segoe UI Symbol";
+/// 全部字号（96dpi 逻辑像素）。与皮肤里实际用到的字号一一对应：
+/// 8..12 = 常规小字；18 = 天气短语；24 = 行情现价；28 = 大温度；30 = 睡眠大数字；
+/// 15/34 = 天气图标（图标字体专用，仅常规字重）。
+const YAHEI_SIZES: [i32; 9] = [8, 9, 10, 11, 12, 18, 24, 28, 30];
+const ICON_SIZES: [i32; 2] = [15, 34];
 /// 构建期渲染倍率。1 = DirectWrite 原生 96dpi 字形（清晰度最高）。
 /// 本机全部显示器 96dpi，运行时 scale=1；若以后接入高 DPI 屏且发现放大发虚，
 /// 可把此值调大并让运行时按 scale 选图集，但当前不要下采样，否则小字发糊。
 const SS: usize = 1;
-/// 图集宽度：512 足够放下所有小字号字形；30px 的大字会换行。
+/// 图集宽度：512 足够放下所有小字号字形；大字号会换行（高度动态）。
 const ATLAS_W: usize = 512;
+/// 图集高度上限（写出时截断到实际用到的行数，格式支持 w/h 独立）。
+const ATLAS_H_MAX: usize = 1024;
 /// 魔数 + 版本。v2 = DirectWrite 渲染 + f32 bearing（格式不变，仅重生成数据）。
 const MAGIC: &[u8; 4] = b"VHG1";
 const VERSION: u32 = 2;
 
 /// 图集里必须覆盖的字符。
 ///
-/// 静态文案来自 widget_skins.rs 的 draw_fragment / draw_sleep；
-/// 动态文案来自 hm() / night_range() / local_hhmm() / epoch_day_to_*()：
-///   `11h39分`、`23:10 → 07:00`、`2026-12-03`、`12-03`、`48 天`、`—`。
+/// 静态文案来自各皮肤的 draw 函数；动态文案来自 feed.rs / 皮肤格式化函数：
+///   `HK$ 363.40`、`+0.46%`、`分时`、`日K 60`、`3分钟前刷新`、
+///   `盘中/午休/已收盘/盘前`、`广州 · 黄埔区 · 开源大道东`、
+///   `峰值 0.5 mm`、`预计无降水`、`未来 2 小时降水`、`12/08`、`06:55`。
+/// 天气图标字形（☀⛅☁≋☂❄⚡）单独用 Segoe UI Symbol 渲染，不在雅黑集合里。
 fn charset() -> Vec<char> {
     let mut v: Vec<char> = (' '..='~').collect();
     // fragment / sleep 两块卡的静态与动态文案（hm() / night_range() 等）
     v.extend("今日碎片昨晚睡眠近晚天起睡分—→：，。（）·／".chars());
-    // stock / weather 两块卡：静态标签 + 动态文案的全量词汇
-    // （天气文本来自 weather.rs 的 wmo_text()，标签来自两个 draw 函数）
-    v.extend("天气行情等待据…°体感湿风度速温今最高低℃↑↓晴大部朗云阴雾冻毛雨中暴雷阵夹雪雹浮尘沙强未知".chars());
-    // 默认城市（state.json 的 weather_city 改成别的城市后，图集里没有的
-    // 字会跳过不画——图集是构建期固定的，改城市后可把字加进这里重跑本工具）
+    // 行情卡：状态 / 模式 / 刷新时间 / OHLC / 空态 / 预设股票名与默认股票名
+    v.extend(
+        "行情盘前午休中已收刚钟前刷分时日开高低连接腾控股讯数贵茅台¥阿里巴巴平安银行美团苹果"
+            .chars(),
+    );
+    // 天气卡：标签 / 三日预报 / 信息格 / 降水图 / 短语 / 位置说明
+    v.extend("天气等待据…°体感湿风度速温今最高低未小来降水值峰预计无更间量向出日落日期概率入黄埔区开源大道东".chars());
+    // WMO 短语（weather.rs 的 wmo_phrase）
+    v.extend("晴朗云阴雾冻毛雨中暴雷阵伴冰粒夹雪雹浮尘沙强未知".chars());
+    // 其它城市名（weather_city / 股票名换了城市后，图集里没有的字会跳过
+    // 不画——图集是构建期固定的，改城市后可把字加进这里重跑本工具）
     v.extend("北京沪深广杭蓉宁苏津渝汉长郑岛连门波锡肥福昆尔滨莞佛南昌平合州深市".chars());
     // 默认行情列表的名称（上证指数 / 深证成指 / 创业板指 / 沪深300）
     v.extend("上证成创业板指A".chars());
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// 天气图标字形（Segoe UI Symbol 渲染；'…' 兜底与雅黑共享集合无冲突）。
+fn icon_charset() -> Vec<char> {
+    let mut v: Vec<char> = "☀⛅☁≋☂❄⚡…".chars().collect();
     v.sort_unstable();
     v.dedup();
     v
@@ -116,8 +140,20 @@ fn main() {
     unsafe {
         let screen_dc = GetDC(None);
         let charset = charset();
-        let family: Vec<u16> = FONT_FAMILY.encode_utf16().chain(std::iter::once(0)).collect();
+        let icon_charset = icon_charset();
         let locale: Vec<u16> = "zh-cn\0".encode_utf16().collect();
+
+        // 字体清单：(family, size, bold, charset)。雅黑覆盖常规文案，
+        // 图标字体只渲染天气符号（regular）。
+        let mut specs: Vec<(&str, i32, bool, &Vec<char>)> = Vec::new();
+        for &size in &YAHEI_SIZES {
+            for bold in [false, true] {
+                specs.push((FONT_FAMILY, size, bold, &charset));
+            }
+        }
+        for &size in &ICON_SIZES {
+            specs.push((ICON_FAMILY, size, false, &icon_charset));
+        }
 
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
         let d2d: windows::Win32::Graphics::Direct2D::ID2D1Factory =
@@ -139,248 +175,258 @@ fn main() {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         put_u32(&mut out, VERSION);
-        put_u32(&mut out, (SIZES.len() * 2) as u32);
+        put_u32(&mut out, specs.len() as u32);
 
-        for &size in &SIZES {
-            for &bold in &[false, true] {
-                let size_hi = size as f32 * SS as f32;
-                let weight = if bold {
-                    DWRITE_FONT_WEIGHT_BOLD
-                } else {
-                    DWRITE_FONT_WEIGHT_NORMAL
-                };
-                let format: IDWriteTextFormat = dwrite
-                    .CreateTextFormat(
-                        PCWSTR(family.as_ptr()),
-                        None,
-                        weight,
-                        DWRITE_FONT_STYLE_NORMAL,
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        size_hi,
-                        PCWSTR(locale.as_ptr()),
-                    )
-                    .unwrap();
-                let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-
-                // DWrite 字体度量 → 高分辨率基线（layout 顶部到基线的距离）。
-                let mut collection = None;
-                dwrite.GetSystemFontCollection(&mut collection, false).unwrap();
-                let collection = collection.unwrap();
-                let mut idx = 0u32;
-                let mut exists = FALSE;
-                collection
-                    .FindFamilyName(PCWSTR(family.as_ptr()), &mut idx, &mut exists)
-                    .unwrap();
-                let font_family = collection.GetFontFamily(idx).unwrap();
-                let font = font_family
-                    .GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)
-                    .unwrap();
-                let mut fm = DWRITE_FONT_METRICS::default();
-                font.GetMetrics(&mut fm);
-                let baseline_hi = fm.ascent as f32 * size_hi / fm.designUnitsPerEm as f32;
-
-                // 构建期离屏画布：留 8 个高分辨率像素边距，避免字形被裁。
-                let pad = 8usize;
-                let cw = (size_hi as usize * 2).max(32) + pad * 2;
-                let chh = (size_hi as usize * 3).max(48) + pad * 2;
-
-                let mut bmi = BITMAPINFO::default();
-                bmi.bmiHeader = BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: cw as i32,
-                    biHeight: chh as i32, // 正数 = bottom-up DIB
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: 0, // BI_RGB
-                    biSizeImage: (cw * chh * 4) as u32,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                };
-                let mut bits: *mut c_void = null_mut();
-                let hbmp = CreateDIBSection(
-                    Some(screen_dc),
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    &mut bits,
+        for (family, size, bold, set) in &specs {
+            let family: Vec<u16> = family.encode_utf16().chain(std::iter::once(0)).collect();
+            let bold = *bold;
+            let size = *size;
+            let charset: &Vec<char> = set;
+            let size_hi = size as f32 * SS as f32;
+            let weight = if bold {
+                DWRITE_FONT_WEIGHT_BOLD
+            } else {
+                DWRITE_FONT_WEIGHT_NORMAL
+            };
+            let format: IDWriteTextFormat = dwrite
+                .CreateTextFormat(
+                    PCWSTR(family.as_ptr()),
                     None,
-                    0,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size_hi,
+                    PCWSTR(locale.as_ptr()),
                 )
                 .unwrap();
-                let mem_dc = CreateCompatibleDC(Some(screen_dc));
-                let old_bmp = SelectObject(mem_dc, HGDIOBJ(hbmp.0));
-                target
-                    .BindDC(
-                        mem_dc,
-                        &RECT {
-                            left: 0,
-                            top: 0,
-                            right: cw as i32,
-                            bottom: chh as i32,
-                        },
-                    )
+            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+            // DWrite 字体度量 → 高分辨率基线（layout 顶部到基线的距离）。
+            let mut collection = None;
+            dwrite
+                .GetSystemFontCollection(&mut collection, false)
+                .unwrap();
+            let collection = collection.unwrap();
+            let mut idx = 0u32;
+            let mut exists = FALSE;
+            collection
+                .FindFamilyName(PCWSTR(family.as_ptr()), &mut idx, &mut exists)
+                .unwrap();
+            let font_family = collection.GetFontFamily(idx).unwrap();
+            let font = font_family
+                .GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)
+                .unwrap();
+            let mut fm = DWRITE_FONT_METRICS::default();
+            font.GetMetrics(&mut fm);
+            let baseline_hi = fm.ascent as f32 * size_hi / fm.designUnitsPerEm as f32;
+
+            // 构建期离屏画布：留 8 个高分辨率像素边距，避免字形被裁。
+            let pad = 8usize;
+            let cw = (size_hi as usize * 2).max(32) + pad * 2;
+            let chh = (size_hi as usize * 3).max(48) + pad * 2;
+
+            let mut bmi = BITMAPINFO::default();
+            bmi.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: cw as i32,
+                biHeight: chh as i32, // 正数 = bottom-up DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0, // BI_RGB
+                biSizeImage: (cw * chh * 4) as u32,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            };
+            let mut bits: *mut c_void = null_mut();
+            let hbmp = CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                .unwrap();
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let old_bmp = SelectObject(mem_dc, HGDIOBJ(hbmp.0));
+            target
+                .BindDC(
+                    mem_dc,
+                    &RECT {
+                        left: 0,
+                        top: 0,
+                        right: cw as i32,
+                        bottom: chh as i32,
+                    },
+                )
+                .unwrap();
+
+            let brush = target
+                .CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 1.0,
+                    },
+                    None,
+                )
+                .unwrap();
+            let rect = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: cw as f32,
+                bottom: chh as f32,
+            };
+
+            let mut glyphs: Vec<GlyphRec> = Vec::new();
+            let mut raw_atlas = vec![0u8; ATLAS_W * ATLAS_H_MAX];
+            let mut row_h = 1usize;
+            let mut pen_x = 1usize;
+            let mut pen_y = 1usize;
+
+            for &ch in charset.iter() {
+                let mut wbuf = [0u16; 2];
+                let wstr = ch.encode_utf16(&mut wbuf);
+                let layout = dwrite
+                    .CreateTextLayout(wstr, &format, size_hi * 4.0, size_hi * 4.0)
                     .unwrap();
+                let mut tm = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut tm).unwrap();
+                let advance_hi = tm.widthIncludingTrailingWhitespace.max(tm.width);
 
-                let brush = target
-                    .CreateSolidColorBrush(
-                        &D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 1.0,
-                        },
-                        None,
-                    )
-                    .unwrap();
-                let rect = D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: cw as f32,
-                    bottom: chh as f32,
-                };
+                let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), cw * chh * 4);
+                pixels.fill(0);
+                target.BeginDraw();
+                target.Clear(None);
+                let _ = target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                target.DrawText(
+                    wstr,
+                    &format,
+                    &rect,
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                let _ = target.EndDraw(None, None);
 
-                let mut glyphs: Vec<GlyphRec> = Vec::new();
-                let mut raw_atlas = vec![0u8; ATLAS_W * ATLAS_W];
-                let mut row_h = 1usize;
-                let mut pen_x = 1usize;
-                let mut pen_y = 1usize;
-
-                for &ch in &charset {
-                    let mut wbuf = [0u16; 2];
-                    let wstr = ch.encode_utf16(&mut wbuf);
-                    let layout = dwrite
-                        .CreateTextLayout(wstr, &format, size_hi * 4.0, size_hi * 4.0)
-                        .unwrap();
-                    let mut tm = DWRITE_TEXT_METRICS::default();
-                    layout.GetMetrics(&mut tm).unwrap();
-                    let advance_hi = tm.widthIncludingTrailingWhitespace.max(tm.width);
-
-                    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), cw * chh * 4);
-                    pixels.fill(0);
-                    target.BeginDraw();
-                    target.Clear(None);
-                    let _ = target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                    target.DrawText(
-                        wstr,
-                        &format,
-                        &rect,
-                        &brush,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                    let _ = target.EndDraw(None, None);
-
-                    // 找墨迹外接框（top-down 坐标）。
-                    let mut min_x = cw;
-                    let mut min_y = chh;
-                    let mut max_x = 0usize;
-                    let mut max_y = 0usize;
-                    for y in 0..chh {
-                        for x in 0..cw {
-                            if dib_alpha(bits.cast::<u8>(), cw, chh, x, y) > 0 {
-                                if x < min_x { min_x = x; }
-                                if x > max_x { max_x = x; }
-                                if y < min_y { min_y = y; }
-                                if y > max_y { max_y = y; }
+                // 找墨迹外接框（top-down 坐标）。
+                let mut min_x = cw;
+                let mut min_y = chh;
+                let mut max_x = 0usize;
+                let mut max_y = 0usize;
+                for y in 0..chh {
+                    for x in 0..cw {
+                        if dib_alpha(bits.cast::<u8>(), cw, chh, x, y) > 0 {
+                            if x < min_x {
+                                min_x = x;
+                            }
+                            if x > max_x {
+                                max_x = x;
+                            }
+                            if y < min_y {
+                                min_y = y;
+                            }
+                            if y > max_y {
+                                max_y = y;
                             }
                         }
                     }
+                }
 
-                    let (gw, gh, px, bx, by) = if max_x >= min_x && max_y >= min_y {
-                        let gw = (max_x - min_x + 1 + SS - 1) / SS;
-                        let gh = (max_y - min_y + 1 + SS - 1) / SS;
-                        let mut px = vec![0u8; gw * gh];
-                        for gy in 0..gh {
-                            for gx in 0..gw {
-                                let mut sum = 0u32;
-                                let mut count = 0u32;
-                                for sy in 0..SS {
-                                    let hy = min_y + gy * SS + sy;
-                                    if hy > max_y {
+                let (gw, gh, px, bx, by) = if max_x >= min_x && max_y >= min_y {
+                    let gw = (max_x - min_x + 1 + SS - 1) / SS;
+                    let gh = (max_y - min_y + 1 + SS - 1) / SS;
+                    let mut px = vec![0u8; gw * gh];
+                    for gy in 0..gh {
+                        for gx in 0..gw {
+                            let mut sum = 0u32;
+                            let mut count = 0u32;
+                            for sy in 0..SS {
+                                let hy = min_y + gy * SS + sy;
+                                if hy > max_y {
+                                    break;
+                                }
+                                for sx in 0..SS {
+                                    let hx = min_x + gx * SS + sx;
+                                    if hx > max_x {
                                         break;
                                     }
-                                    for sx in 0..SS {
-                                        let hx = min_x + gx * SS + sx;
-                                        if hx > max_x {
-                                            break;
-                                        }
-                                        sum += dib_alpha(bits.cast::<u8>(), cw, chh, hx, hy) as u32;
-                                        count += 1;
-                                    }
+                                    sum += dib_alpha(bits.cast::<u8>(), cw, chh, hx, hy) as u32;
+                                    count += 1;
                                 }
-                                px[gy * gw + gx] =
-                                    if count > 0 { ((sum + count / 2) / count) as u8 } else { 0 };
                             }
+                            px[gy * gw + gx] = if count > 0 {
+                                ((sum + count / 2) / count) as u8
+                            } else {
+                                0
+                            };
                         }
-                        let bx = min_x as f32 - pad as f32;
-                        let by = baseline_hi - (min_y as f32 - pad as f32);
-                        (gw, gh, px, bx / SS as f32, by / SS as f32)
-                    } else {
-                        (0usize, 0usize, Vec::new(), 0.0, 0.0)
-                    };
-
-                    let mut placed = false;
-                    if gw > 0 && gh > 0 {
-                        if pen_x + gw + 1 > ATLAS_W {
-                            pen_x = 1;
-                            pen_y += row_h;
-                        }
-                        if pen_y + gh > ATLAS_W {
-                            panic!("atlas overflow at size {size}, char {ch:?}");
-                        }
-                        for y in 0..gh {
-                            let row = &px[y * gw..(y + 1) * gw];
-                            raw_atlas[(pen_y + y) * ATLAS_W + pen_x
-                                ..(pen_y + y) * ATLAS_W + pen_x + gw]
-                                .copy_from_slice(row);
-                        }
-                        placed = true;
-                        row_h = row_h.max(gh + 1);
                     }
-                    glyphs.push(GlyphRec {
-                        ch: ch as u32,
-                        advance: advance_hi / SS as f32,
-                        x: if placed { pen_x as u16 } else { 0 },
-                        y: if placed { pen_y as u16 } else { 0 },
-                        w: gw as u16,
-                        h: gh as u16,
-                        bx,
-                        by,
-                    });
-                    if placed {
-                        pen_x += gw + 1;
-                    }
-                }
+                    let bx = min_x as f32 - pad as f32;
+                    let by = baseline_hi - (min_y as f32 - pad as f32);
+                    (gw, gh, px, bx / SS as f32, by / SS as f32)
+                } else {
+                    (0usize, 0usize, Vec::new(), 0.0, 0.0)
+                };
 
-                // 写出：size / bold / baseline / glyph 数 / glyph 表 / 图集
-                put_f32(&mut out, size as f32);
-                put_u32(&mut out, bold as u32);
-                put_f32(&mut out, baseline_hi / SS as f32);
-                put_u32(&mut out, glyphs.len() as u32);
-                put_u32(&mut out, ATLAS_W as u32);
-                put_u32(&mut out, ATLAS_W as u32);
-                for g in &glyphs {
-                    put_u32(&mut out, g.ch);
-                    put_f32(&mut out, g.advance);
-                    put_u16(&mut out, g.x);
-                    put_u16(&mut out, g.y);
-                    put_u16(&mut out, g.w);
-                    put_u16(&mut out, g.h);
-                    put_f32(&mut out, g.bx);
-                    put_f32(&mut out, g.by);
+                let mut placed = false;
+                if gw > 0 && gh > 0 {
+                    if pen_x + gw + 1 > ATLAS_W {
+                        pen_x = 1;
+                        pen_y += row_h;
+                    }
+                    if pen_y + gh > ATLAS_W {
+                        panic!("atlas overflow at size {size}, char {ch:?}");
+                    }
+                    for y in 0..gh {
+                        let row = &px[y * gw..(y + 1) * gw];
+                        raw_atlas
+                            [(pen_y + y) * ATLAS_W + pen_x..(pen_y + y) * ATLAS_W + pen_x + gw]
+                            .copy_from_slice(row);
+                    }
+                    placed = true;
+                    row_h = row_h.max(gh + 1);
                 }
-                out.extend_from_slice(&raw_atlas);
-                eprintln!(
-                    "generated: size={size} bold={bold} glyphs={} baseline={:.2}",
+                glyphs.push(GlyphRec {
+                    ch: ch as u32,
+                    advance: advance_hi / SS as f32,
+                    x: if placed { pen_x as u16 } else { 0 },
+                    y: if placed { pen_y as u16 } else { 0 },
+                    w: gw as u16,
+                    h: gh as u16,
+                    bx,
+                    by,
+                });
+                if placed {
+                    pen_x += gw + 1;
+                }
+            }
+
+            // 写出：size / bold / baseline / glyph 数 / glyph 表 / 图集
+            put_f32(&mut out, size as f32);
+            put_u32(&mut out, bold as u32);
+            put_f32(&mut out, baseline_hi / SS as f32);
+            put_u32(&mut out, glyphs.len() as u32);
+            // 图集高度动态截断：只写出实际占用的行（格式支持独立 w/h）。
+            let used_h = (pen_y + row_h).min(ATLAS_H_MAX);
+            put_u32(&mut out, ATLAS_W as u32);
+            put_u32(&mut out, used_h as u32);
+            for g in &glyphs {
+                put_u32(&mut out, g.ch);
+                put_f32(&mut out, g.advance);
+                put_u16(&mut out, g.x);
+                put_u16(&mut out, g.y);
+                put_u16(&mut out, g.w);
+                put_u16(&mut out, g.h);
+                put_f32(&mut out, g.bx);
+                put_f32(&mut out, g.by);
+            }
+            out.extend_from_slice(&raw_atlas[..ATLAS_W * used_h]);
+            eprintln!(
+                    "generated: size={size} bold={bold} glyphs={} atlas={ATLAS_W}x{used_h} baseline={:.2}",
                     glyphs.len(),
                     baseline_hi / SS as f32
                 );
 
-                let _ = SelectObject(mem_dc, old_bmp);
-                let _ = DeleteObject(HGDIOBJ(hbmp.0));
-                let _ = DeleteDC(mem_dc);
-            }
+            let _ = SelectObject(mem_dc, old_bmp);
+            let _ = DeleteObject(HGDIOBJ(hbmp.0));
+            let _ = DeleteDC(mem_dc);
         }
         ReleaseDC(None, screen_dc);
 
@@ -391,7 +437,7 @@ fn main() {
             "wrote {} ({} bytes, {} fonts)",
             path.display(),
             out.len(),
-            SIZES.len() * 2
+            specs.len()
         );
     }
 }

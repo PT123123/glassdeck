@@ -23,13 +23,13 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::RECT;
 
-use crate::Config;
 use crate::dcomp::AcrylicCard;
 use crate::layout::WidgetSnapshot;
 use crate::persist::{load_pos_store, save_pos};
 use crate::platform;
 use crate::render::{Card, Gpu};
 use crate::skins::{self};
+use crate::Config;
 
 /// 统一的卡片呈现入口：layered（GPU）或 acrylic（CPU+DComp）。
 enum CardBox {
@@ -94,8 +94,7 @@ fn create_cards(
         let s = platform::scale_at(pos.0, pos.1);
         let (w_log, h_log) = spec.size;
         let (w, h) = ((w_log * s).round() as i32, (h_log * s).round() as i32);
-        let Some(hwnd) =
-            platform::create_card_window(index, spec.title, pos, w, h, backdrop)
+        let Some(hwnd) = platform::create_card_window(index, spec.title, pos, w, h, backdrop)
         else {
             eprintln!("app: card {index} ({}) window create failed", spec.id);
             continue;
@@ -104,9 +103,7 @@ fn create_cards(
             crate::Backdrop::Layered => {
                 gpu.and_then(|g| Card::new(g, index, hwnd, w, h).map(CardBox::Layered))
             }
-            crate::Backdrop::Acrylic => {
-                AcrylicCard::new(hwnd, index, w, h).map(CardBox::Acrylic)
-            }
+            crate::Backdrop::Acrylic => AcrylicCard::new(hwnd, index, w, h).map(CardBox::Acrylic),
         };
         match card {
             Some(c) => cards.push(c),
@@ -134,6 +131,9 @@ fn render_all(
 /// GlassDeck 进程入口：自己的单实例、渲染后端、窗口与数据监视循环。
 pub fn run(cfg: &Config) {
     let _ = crate::CONFIG.set(cfg.clone());
+
+    // 数据自抓线程（东财行情 + Open-Meteo 天气，Rainmeter 同款）。
+    crate::feed::start();
 
     // 新版本替代旧版本：先把旧版本组件进程（不同目录的 glassdeck.exe）
     // 优雅请退，再去拿单实例互斥体——旧实例握着互斥体时不先请走它，
@@ -263,6 +263,12 @@ pub fn run(cfg: &Config) {
                 crate::context_menu::MenuCmd::Refresh => {
                     last_stamp = None; // 强制下一轮重读
                 }
+                crate::context_menu::MenuCmd::RefreshFeed => {
+                    crate::feed::refresh_all();
+                }
+                crate::context_menu::MenuCmd::PickStock(secid, name) => {
+                    crate::feed::set_stock(secid, name);
+                }
                 crate::context_menu::MenuCmd::OpenDataDir => {
                     open_data_dir(&cfg.state_path);
                 }
@@ -321,6 +327,22 @@ pub fn run(cfg: &Config) {
                     platform::place_above_desktop(anchor);
                 }
             }
+        }
+
+        // ---- 数据自抓：feed 线程抓到新行情/天气 → 重绘；滚轮 → 切走势模式 ----
+        let mut feed_dirty = crate::feed::take_dirty();
+        // 滚轮只对行情卡生效（Rainmeter：滚轮切分时/日K）。
+        let wheel_on_stock = platform::take_wheel_events().iter().any(|(idx, _)| {
+            crate::skins::SKINS
+                .get(*idx)
+                .is_some_and(|s| s.id == "stock")
+        });
+        if wheel_on_stock {
+            crate::feed::cycle_mode();
+            feed_dirty = true;
+        }
+        if feed_dirty && !cards.is_empty() {
+            render_all(gpu.as_ref(), &atlas, &cards, &snapshot);
         }
 
         // ---- 数据监视：宿主每次落盘（同步/设置变更）这里就会重绘 ----

@@ -33,6 +33,7 @@ pub mod app;
 pub mod context_menu;
 #[cfg(windows)]
 pub mod dcomp;
+pub mod feed;
 #[cfg(windows)]
 pub mod glyph_atlas;
 #[cfg(windows)]
@@ -43,8 +44,8 @@ pub mod render;
 mod canvas;
 mod layout;
 mod persist;
-pub mod software;
 mod skins;
+pub mod software;
 mod theme;
 pub mod timeutil;
 

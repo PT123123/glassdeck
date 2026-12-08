@@ -13,18 +13,22 @@ pub trait Canvas {
     fn fill_rounded(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4]);
 
     /// 圆角矩形描边。
-    fn stroke_rounded(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        r: f32,
-        rgba: [u8; 4],
-        width: f32,
-    );
+    fn stroke_rounded(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4], width: f32);
 
     /// 文字。后端可延后合成（当前实现：D2D 画图形，字形在 CPU 阶段用
     /// 预栅格化图集贴进 DIB，运行时不加载 DirectWrite）。
     fn text(&mut self, x: f32, y: f32, s: &str, size: f32, bold: bool, rgba: [u8; 4]);
+
+    /// 折线描边（≥2 个点；两点即直线）。走势线 / 分隔线用。
+    fn stroke_polyline(&mut self, pts: &[(f32, f32)], rgba: [u8; 4], width: f32);
+
+    /// 折线下方面积填充，垂直线性渐变：折线顶（各点最低 y）为 `top`，
+    /// `bottom_y`（图表底边）为 `bottom`。走势图渐变淡出用。
+    fn fill_area_gradient(
+        &mut self,
+        pts: &[(f32, f32)],
+        bottom_y: f32,
+        top: [u8; 4],
+        bottom: [u8; 4],
+    );
 }

@@ -76,10 +76,7 @@ impl<'a> Cursor<'a> {
 impl GlyphAtlas {
     /// 解析内嵌图集。数据由构建期工具生成并随源码提交，不会解析失败。
     pub fn load() -> Option<Self> {
-        let mut c = Cursor {
-            data: DATA,
-            pos: 0,
-        };
+        let mut c = Cursor { data: DATA, pos: 0 };
         if c.take(4) != MAGIC {
             return None;
         }
@@ -105,10 +102,28 @@ impl GlyphAtlas {
                 let h = c.u16() as usize;
                 let bx = c.f32();
                 let by = c.f32();
-                glyphs.insert(ch, Glyph { advance, x, y, w, h, bx, by });
+                glyphs.insert(
+                    ch,
+                    Glyph {
+                        advance,
+                        x,
+                        y,
+                        w,
+                        h,
+                        bx,
+                        by,
+                    },
+                );
             }
             let alpha = c.take(atlas_w * atlas_h);
-            fonts.push(AtlasFont { size, bold, baseline, atlas_w, alpha, glyphs });
+            fonts.push(AtlasFont {
+                size,
+                bold,
+                baseline,
+                atlas_w,
+                alpha,
+                glyphs,
+            });
         }
         Some(Self { fonts })
     }
@@ -121,14 +136,11 @@ impl GlyphAtlas {
         {
             return Some(f);
         }
-        self.fonts
-            .iter()
-            .filter(|f| f.bold == bold)
-            .min_by(|a, b| {
-                ((a.size - size).abs())
-                    .partial_cmp(&((b.size - size).abs()))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+        self.fonts.iter().filter(|f| f.bold == bold).min_by(|a, b| {
+            ((a.size - size).abs())
+                .partial_cmp(&((b.size - size).abs()))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     }
 
     /// 文字宽度（96dpi 逻辑像素）。右对齐的 `right_x()` 用得上。
@@ -233,14 +245,14 @@ impl GlyphAtlas {
                 let sa = alpha * sa0;
                 let inv = 1.0 - sa;
                 let di = (py as usize * dst_w + px as usize) * 4;
-                // dst 已经是预乘 BGRA；out = src + dst*(1-src_a)。
-                dst[di] = ((sr * sa + dst[di] as f32 / 255.0 * inv) * 255.0).min(255.0) as u8;
+                // dst 已经是预乘 BGRA：B 在 byte0、R 在 byte2。
+                // out = src + dst*(1-src_a)。
+                dst[di] = ((sb * sa + dst[di] as f32 / 255.0 * inv) * 255.0).min(255.0) as u8;
                 dst[di + 1] =
                     ((sg * sa + dst[di + 1] as f32 / 255.0 * inv) * 255.0).min(255.0) as u8;
                 dst[di + 2] =
-                    ((sb * sa + dst[di + 2] as f32 / 255.0 * inv) * 255.0).min(255.0) as u8;
-                dst[di + 3] =
-                    ((sa + dst[di + 3] as f32 / 255.0 * inv) * 255.0).min(255.0) as u8;
+                    ((sr * sa + dst[di + 2] as f32 / 255.0 * inv) * 255.0).min(255.0) as u8;
+                dst[di + 3] = ((sa + dst[di + 3] as f32 / 255.0 * inv) * 255.0).min(255.0) as u8;
             }
         }
     }
@@ -274,17 +286,36 @@ mod tests {
     #[test]
     fn atlas_loads_and_covers_skin_text() {
         let a = GlyphAtlas::load().expect("atlas must parse");
-        assert_eq!(a.fonts.len(), 12);
+        // 雅黑 9 字号 × 2 字重 + Segoe UI Symbol 图标 15/34 常规 = 20
+        assert_eq!(a.fonts.len(), 20);
         let text = "今日碎片昨晚睡眠近天起睡分—→0123456789h: -/ \
-                    天气行情等待据…°体感湿度风今最高晴大朗云阴雾冻毛雨暴雷阵雪雹 \
-                    上证成创业板指A市";
+                    天气行情等待据…°体感湿度风今最高晴大朗云阴雾冻毛雨暴雷阵伴冰粒雪雹 \
+                    上证成创业板指A市 \
+                    行情盘前午休中已收刚钟前刷分时日开高低连接腾控股讯数贵茅台¥阿里巴巴平安银行美团苹果 \
+                    未小来降水值峰预计无更间量向出日落日期概率入黄埔区开源大道东";
         for &size in &[8.0, 9.0, 10.0, 11.0, 12.0, 30.0] {
             for bold in [false, true] {
                 let f = a.font(size, bold).unwrap();
                 for ch in text.chars().filter(|c| !c.is_whitespace()) {
-                    assert!(f.glyphs.contains_key(&ch), "missing {ch:?} at {size}/{bold}");
+                    assert!(
+                        f.glyphs.contains_key(&ch),
+                        "missing {ch:?} at {size}/{bold}"
+                    );
                 }
             }
+        }
+        // 图标字形：只在图标字体（15/34 常规）里
+        let icons = "☀⛅☁≋☂❄⚡";
+        for &size in &[15.0, 34.0] {
+            let f = a.font(size, false).unwrap();
+            for ch in icons.chars() {
+                assert!(f.glyphs.contains_key(&ch), "missing icon {ch:?} at {size}");
+            }
+        }
+        // 新字号（18/24/28 只有两个字重都该存在）
+        for &size in &[18.0, 24.0, 28.0] {
+            assert!(a.font(size, false).is_some(), "missing size {size}");
+            assert!(a.font(size, true).is_some(), "missing bold size {size}");
         }
     }
 

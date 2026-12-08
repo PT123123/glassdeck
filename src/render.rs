@@ -15,29 +15,36 @@ use std::cell::RefCell;
 
 use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D_RECT_F,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1Image,
-    ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
+    ID2D1GradientStopCollection, ID2D1Image, ID2D1PathGeometry, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BRUSH_PROPERTIES, D2D1_BUFFER_PRECISION_8BPC_UNORM,
+    D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT, D2D1_COLOR_SPACE_SRGB,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
+use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::glyph_atlas::GlyphAtlas;
 use super::canvas::Canvas;
 use super::platform;
+use crate::glyph_atlas::GlyphAtlas;
 
 // ================================================================ GPU 设备
 
@@ -422,6 +429,134 @@ impl Canvas for FrameD2D<'_> {
             rgba,
         });
     }
+
+    fn stroke_polyline(&mut self, pts: &[(f32, f32)], rgba: [u8; 4], width: f32) {
+        if pts.len() < 2 {
+            return;
+        }
+        let Some(brush) = self.brush(rgba) else {
+            return;
+        };
+        unsafe {
+            let Some(geo) = open_path_geometry(self.ctx, pts, false) else {
+                return;
+            };
+            let _ = self.ctx.DrawGeometry(&geo, &brush, width, None);
+        }
+    }
+
+    fn fill_area_gradient(
+        &mut self,
+        pts: &[(f32, f32)],
+        bottom_y: f32,
+        top: [u8; 4],
+        bottom: [u8; 4],
+    ) {
+        if pts.len() < 2 {
+            return;
+        }
+        unsafe {
+            // 面积多边形：曲线 + 右下角 + 左下角闭合。
+            let mut poly: Vec<(f32, f32)> = pts.to_vec();
+            poly.push((pts.last().unwrap().0, bottom_y));
+            poly.push((pts.first().unwrap().0, bottom_y));
+            let Some(geo) = open_path_geometry(self.ctx, &poly, true) else {
+                return;
+            };
+            // 渐变纵向贯穿填充区：顶部 y = 折线最低点，底部 y = bottom_y。
+            let y_min = pts.iter().map(|p| p.1).fold(f32::MAX, f32::min);
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: color_f(top),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: color_f(bottom),
+                },
+            ];
+            let Ok(collection) = self.ctx.CreateGradientStopCollection(
+                &stops,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                D2D1_EXTEND_MODE_CLAMP,
+                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+            ) else {
+                return;
+            };
+            let Ok(base) = collection.cast::<ID2D1GradientStopCollection>() else {
+                return;
+            };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: 0.0, Y: y_min },
+                endPoint: Vector2 {
+                    X: 0.0,
+                    Y: bottom_y,
+                },
+            };
+            let brush_props = D2D1_BRUSH_PROPERTIES {
+                opacity: 1.0,
+                transform: matrix_identity(),
+            };
+            let Ok(brush) = self
+                .ctx
+                .CreateLinearGradientBrush(&props, Some(&brush_props), &base)
+            else {
+                return;
+            };
+            let _ = self.ctx.FillGeometry(&geo, &brush, None);
+        }
+    }
+}
+
+/// 用共享 factory 构建路径几何。`closed=true` 时首尾闭合（面积填充）。
+unsafe fn open_path_geometry(
+    ctx: &ID2D1DeviceContext,
+    pts: &[(f32, f32)],
+    closed: bool,
+) -> Option<ID2D1PathGeometry> {
+    let factory: ID2D1Factory = ctx.GetFactory().ok()?;
+    let geo = factory.CreatePathGeometry().ok()?;
+    let sink = geo.Open().ok()?;
+    let figure_end = if closed {
+        D2D1_FIGURE_END_CLOSED
+    } else {
+        D2D1_FIGURE_END_OPEN
+    };
+    sink.BeginFigure(
+        Vector2 {
+            X: pts[0].0,
+            Y: pts[0].1,
+        },
+        if closed {
+            D2D1_FIGURE_BEGIN_FILLED
+        } else {
+            D2D1_FIGURE_BEGIN_HOLLOW
+        },
+    );
+    sink.AddLines(
+        &pts[1..]
+            .iter()
+            .map(|p| Vector2 { X: p.0, Y: p.1 })
+            .collect::<Vec<_>>(),
+    );
+    sink.EndFigure(figure_end);
+    sink.Close().ok()?;
+    Some(geo)
+}
+
+fn color_f(rgba: [u8; 4]) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: rgba[0] as f32 / 255.0,
+        g: rgba[1] as f32 / 255.0,
+        b: rgba[2] as f32 / 255.0,
+        a: rgba[3] as f32 / 255.0,
+    }
+}
+
+fn matrix_identity() -> Matrix3x2 {
+    Matrix3x2::identity()
 }
 
 impl FrameD2D<'_> {
