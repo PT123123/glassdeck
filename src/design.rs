@@ -12,6 +12,10 @@
 //! 情况宽度**。运行时右对齐/居中只需按实际文字宽度在槽内平移，绝不会越过
 //! 邻居——因为最坏情况已经通过 [`validate`] 断言过互不重叠。
 //!
+//! 新插件写布局优先用 [`Area`] DSL：`hsplit` / `vsplit` / `grid` 切容器，
+//! `Builder::text_in` / `rect_in` 落槽位，动态表用 `Builder::repeat` 只声明
+//! 一行模板。切分溢出会在 `cargo build` 阶段直接失败。
+//!
 //! 本模块同时被 `build.rs`（`#[path] mod design;`）和 crate 编译，因此
 //! 不能引用 `crate::` 里的任何东西，只依赖 std。
 
@@ -75,6 +79,131 @@ pub struct Rect {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+
+// ================================================================ 布局 DSL（构建期）
+
+/// 布局容器（96dpi 逻辑像素）。
+///
+/// DSL 只做**构建期**的加减法：`Area` 切出子区域后交给 [`Builder`] 吸附设备
+/// 像素，最终仍然只会落进静态表——运行时没有任何布局对象或布局递归。
+///
+/// 约定：`split` 系列里正数 = 固定尺寸，`<= 0` = 均分剩余空间；放不下会在
+/// 构建期 panic（`cargo build` 直接失败，并指出是哪一段溢出了多少）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[allow(dead_code)] // DSL 只在构建期/测试里用，运行时不构造
+impl Area {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Area { x, y, w, h }
+    }
+
+    /// 向内收缩（左/上/右/下），即卡片内边距。
+    pub fn inset(self, l: f32, t: f32, r: f32, b: f32) -> Self {
+        let (w, h) = (self.w - l - r, self.h - t - b);
+        assert!(w > 0.0 && h > 0.0, "Area::inset 后尺寸非正：{w}×{h}");
+        Area {
+            x: self.x + l,
+            y: self.y + t,
+            w,
+            h,
+        }
+    }
+
+    /// 水平切分（HStack）：`widths` 里正数为固定宽，`<= 0` 均分剩余空间。
+    pub fn hsplit(self, widths: &[f32], gap: f32) -> Vec<Area> {
+        split_1d(self.x, self.w, widths, gap, "HStack")
+            .into_iter()
+            .map(|(x, w)| Area {
+                x,
+                y: self.y,
+                w,
+                h: self.h,
+            })
+            .collect()
+    }
+
+    /// 垂直切分（VStack）：`heights` 里正数为固定高，`<= 0` 均分剩余空间。
+    pub fn vsplit(self, heights: &[f32], gap: f32) -> Vec<Area> {
+        split_1d(self.y, self.h, heights, gap, "VStack")
+            .into_iter()
+            .map(|(y, h)| Area {
+                x: self.x,
+                y,
+                w: self.w,
+                h,
+            })
+            .collect()
+    }
+
+    /// 等分 n 条横带（HStack 简写）。
+    pub fn hstripes(self, n: usize, gap: f32) -> Vec<Area> {
+        self.hsplit(&vec![0.0; n.max(1)], gap)
+    }
+
+    /// 等分 n 条竖带（VStack 简写）。
+    pub fn vstripes(self, n: usize, gap: f32) -> Vec<Area> {
+        self.vsplit(&vec![0.0; n.max(1)], gap)
+    }
+
+    /// 等分网格（行优先）。列宽/行高相同，间距一致。
+    pub fn grid(self, cols: usize, rows: usize, gap: f32) -> Vec<Area> {
+        assert!(cols > 0 && rows > 0, "Grid 至少需要 1 行 1 列");
+        let cw = (self.w - gap * (cols - 1) as f32) / cols as f32;
+        let ch = (self.h - gap * (rows - 1) as f32) / rows as f32;
+        assert!(
+            cw > 0.0 && ch > 0.0,
+            "Grid {cols}×{rows} 溢出容器 {:.1}×{:.1}（gap={gap}）",
+            self.w,
+            self.h
+        );
+        (0..rows)
+            .flat_map(|r| {
+                (0..cols).map(move |c| Area {
+                    x: self.x + c as f32 * (cw + gap),
+                    y: self.y + r as f32 * (ch + gap),
+                    w: cw,
+                    h: ch,
+                })
+            })
+            .collect()
+    }
+}
+
+/// 一维切分：返回每段的 (起点, 长度)。
+fn split_1d(start: f32, total: f32, parts: &[f32], gap: f32, what: &str) -> Vec<(f32, f32)> {
+    assert!(!parts.is_empty(), "{what} 至少要有一条");
+    let gap_total = gap * (parts.len() - 1) as f32;
+    let fixed: f32 = parts.iter().copied().filter(|v| *v > 0.0).sum();
+    let fills = parts.iter().filter(|v| **v <= 0.0).count();
+    let rest = total - gap_total - fixed;
+    assert!(
+        rest >= -0.05,
+        "{what} 溢出容器：需要 {:.1}，可用 {:.1}",
+        fixed + gap_total,
+        total
+    );
+    let fill = if fills > 0 {
+        rest.max(0.0) / fills as f32
+    } else {
+        0.0
+    };
+    let mut cursor = start;
+    parts
+        .iter()
+        .map(|v| {
+            let len = if *v > 0.0 { *v } else { fill };
+            let at = cursor;
+            cursor += len + gap;
+            (at, len.max(0.0))
+        })
+        .collect()
 }
 
 /// 一张卡片某一档位的完整静态布局。运行时不修改、不重算。
@@ -491,6 +620,68 @@ impl<'a> Builder<'a> {
         self.rects.len() - 1
     }
 
+    /// 在容器内放文字：水平按 `align` 锚定，垂直居中。
+    fn text_in(
+        &mut self,
+        a: Area,
+        align: Align,
+        label: &str,
+        size: f32,
+        bold: bool,
+        sample: &str,
+    ) -> usize {
+        let lh = self.m.line_height(size, bold);
+        let y = a.y + (a.h - lh).max(0.0) * 0.5;
+        let anchor = match align {
+            Align::Left => a.x,
+            Align::Center => a.x + a.w * 0.5,
+            Align::Right => a.x + a.w,
+        };
+        self.text(anchor, y, align, label, size, bold, sample)
+    }
+
+    /// 在容器内放**定宽列**文字（列表行用）：垂直居中 + 可选字符截断。
+    fn text_fixed_in(
+        &mut self,
+        a: Area,
+        align: Align,
+        size: f32,
+        bold: bool,
+        sample: &str,
+        clip: bool,
+    ) -> usize {
+        let lh = self.m.line_height(size, bold);
+        let y = a.y + (a.h - lh).max(0.0) * 0.5;
+        self.text_fixed(a.x, y, a.w, align, size, bold, sample, clip)
+    }
+
+    /// 在容器内注册静态矩形。
+    fn rect_in(&mut self, a: Area) -> usize {
+        self.rect(a.x, a.y, a.w, a.h)
+    }
+
+    /// `Repeat`：`row` 闭包只声明第 0 行模板（在给定 y 上），
+    /// 闭包新增的全部文字/矩形槽位自动登记为一个动态列表。
+    /// 行数由数据决定（≤ capacity），运行时只做 `y + i×pitch`。
+    fn repeat<F>(&mut self, row_y: f32, pitch: f32, capacity: usize, clip: Rect, row: F) -> usize
+    where
+        F: FnOnce(&mut Self, f32),
+    {
+        let first_text = self.texts.len();
+        let first_rect = self.rects.len();
+        row(self, self.px(row_y));
+        assert!(
+            self.texts.len() > first_text,
+            "{}: repeat 行模板没有任何文字槽",
+            self.id
+        );
+        let text_count = self.texts.len() - first_text;
+        let rect_count = self.rects.len() - first_rect;
+        self.list(
+            first_text, text_count, first_rect, rect_count, pitch, capacity, clip,
+        )
+    }
+
     fn finish(self, text_count: usize) -> BuiltCard {
         assert_eq!(
             self.texts.len(),
@@ -835,25 +1026,21 @@ fn stock(scale: f32, m: &dyn Metrics) -> BuiltCard {
 /// SystemDash 的 GlassDeck 版布局蓝图（0..1.0 设计稿）。
 ///
 /// 900×1140：顶部工具栏 + 4 张 430×120 折线卡 + 24 行动态进程表。
-/// 进程表只声明 **1 行模板**（6 列），`capacity=24`、`pitch=18`；
-/// 运行时按排名取前 N 行、行号×18 平移即可。列宽固定 + `max_chars`
+/// 这张图完全用布局 DSL 写：工具栏是 `HStack`，折线卡是 `VStack × HStack`，
+/// 进程表是 `HStack` 列 + `Repeat` 行模板（`capacity=24`、`pitch=18`）。
+/// 运行时按排名取前 N 行、行号×18 平移即可；列宽固定 + `max_chars`
 /// 截断，进程名再长也不会串列。
 pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let (w, h) = (900.0, 1140.0);
     let mut b = Builder::new("sysdash", w, h, scale, m);
 
-    // ---- 顶部工具栏 ----
-    b.text_fixed(
-        14.0,
-        8.0,
-        300.0,
-        Align::Left,
-        12.0,
-        true,
-        "● 系统监控",
-        false,
+    // ---- 顶部工具栏：HStack 自动排 9 个按钮 ----
+    let bar = Area::new(14.0, 6.0, 872.0, 24.0).hsplit(
+        &[300.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0],
+        6.0,
     );
-    for (i, label) in [
+    b.text_in(bar[0], Align::Left, "● 系统监控", 12.0, true, "● 系统监控");
+    for (cell, label) in bar[1..].iter().zip([
         "1s",
         "2s",
         "5s",
@@ -863,135 +1050,88 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
         "30s",
         "60s",
         "刷新",
-    ]
-    .iter()
-    .enumerate()
-    {
-        b.text_fixed(
-            350.0 + i as f32 * 52.0,
-            8.0,
-            46.0,
-            Align::Center,
-            9.0,
-            false,
-            label,
-            false,
-        );
+    ]) {
+        b.text_in(*cell, Align::Center, label, 9.0, false, label);
     }
-    b.text_fixed(
-        640.0,
+    b.text(
+        886.0,
         34.0,
-        246.0,
         Align::Right,
+        "每 2s 刷新 · 24 个进程 · CPU 排序",
         9.0,
         false,
         "每 2s 刷新 · 24 个进程 · CPU 排序",
-        false,
     );
-    b.text_fixed(14.0, 68.0, 200.0, Align::Left, 12.0, true, "进程", false);
+    b.text_in(
+        Area::new(14.0, 68.0, 200.0, 18.0),
+        Align::Left,
+        "进程",
+        12.0,
+        true,
+        "进程",
+    );
 
-    // ---- 4 张折线卡 ----
-    let cards = [
-        (14.0f32, 96.0f32, "处理器", "100%"),
-        (456.0, 96.0, "内存", "100%"),
-        (14.0, 224.0, "磁盘", "999 MB/s"),
-        (456.0, 224.0, "网络", "999 Mb/s"),
+    // ---- 4 张折线卡：VStack 两行 × HStack 两列 ----
+    let metrics = [
+        ("处理器", "99.9%"),
+        ("内存", "99.9%"),
+        ("磁盘", "999 MB/s"),
+        ("网络", "999 Mb/s"),
     ];
-    for &(x, y, label, _value) in &cards {
-        b.rect(x, y, 430.0, 120.0);
-        b.rect(x + 10.0, y + 26.0, 410.0, 84.0);
-        for gy in [47.0f32, 68.0, 89.0] {
-            b.rect(x + 10.0, y + gy, 410.0, 1.0);
+    let mut cells = Vec::new();
+    for row in Area::new(14.0, 96.0, 872.0, 248.0).vsplit(&[120.0, 120.0], 8.0) {
+        cells.extend(row.hsplit(&[430.0, 430.0], 12.0));
+    }
+    for (cell, m) in cells.iter().zip(metrics.iter()) {
+        let (label, value) = *m;
+        b.rect_in(*cell); // 卡底
+        let chart = cell.inset(10.0, 26.0, 10.0, 10.0);
+        b.rect_in(chart); // 图表槽
+        for k in 1..4 {
+            b.rect(chart.x, chart.y + chart.h * k as f32 / 4.0, chart.w, 1.0);
         }
-        b.text_fixed(
-            x + 10.0,
-            y + 6.0,
-            200.0,
+        let head = Area::new(cell.x + 10.0, cell.y + 6.0, 410.0, 16.0).hsplit(&[200.0, 210.0], 0.0);
+        b.text_in(head[0], Align::Left, label, 10.0, true, label);
+        b.text_in(head[1], Align::Right, value, 10.0, false, value);
+        b.text_in(
+            Area::new(chart.x + 3.0, chart.y + 2.0, 60.0, 12.0),
             Align::Left,
-            10.0,
-            true,
-            label,
-            false,
-        );
-        b.text_fixed(
-            x + 210.0,
-            y + 6.0,
-            210.0,
-            Align::Right,
-            10.0,
-            false,
-            "99.9%",
-            false,
-        );
-        b.text_fixed(
-            x + 13.0,
-            y + 28.0,
-            60.0,
-            Align::Left,
+            "100%",
             8.0,
             false,
             "100%",
-            false,
         );
-        b.text_fixed(
-            x + 13.0,
-            y + 95.0,
-            90.0,
+        b.text_in(
+            Area::new(cell.x + 13.0, cell.y + 92.0, 90.0, 14.0),
             Align::Left,
+            "-30s",
             8.0,
             false,
             "-30s",
-            false,
         );
-        b.text_fixed(
-            x + 330.0,
-            y + 95.0,
-            90.0,
+        b.text_in(
+            Area::new(cell.x + 300.0, cell.y + 92.0, 120.0, 14.0),
             Align::Right,
+            "现在",
             8.0,
             false,
             "现在",
-            false,
         );
     }
 
-    // ---- 进程表 ----
-    let heads = [
-        (14.0f32, 250.0, "名称"),
-        (274.0, 90.0, "CPU"),
-        (374.0, 90.0, "内存"),
-        (474.0, 90.0, "GPU"),
-        (584.0, 100.0, "IO"),
-        (694.0, 192.0, "说明"),
-    ];
-    for &(x, cw, label) in &heads {
-        b.text_fixed(x, 590.0, cw, Align::Left, 8.0, false, label, false);
+    // ---- 进程表：HStack 列 + Repeat 行模板 ----
+    const COL_W: [f32; 6] = [250.0, 90.0, 90.0, 90.0, 100.0, 202.0];
+    let heads = Area::new(14.0, 590.0, 872.0, 12.0).hsplit(&COL_W, 10.0);
+    for (cell, label) in heads
+        .iter()
+        .zip(["名称", "CPU", "内存", "GPU", "IO", "说明"])
+    {
+        b.text_in(*cell, Align::Left, label, 8.0, false, label);
     }
-
-    // 行模板（只有第 0 行；其余运行时按 pitch 平移）
-    let row_text = b.texts.len();
-    b.text_fixed(14.0, 612.0, 250.0, Align::Left, 9.0, false, "进程名", true);
-    b.text_fixed(274.0, 612.0, 90.0, Align::Left, 9.0, false, "99.9%", true);
-    b.text_fixed(374.0, 612.0, 90.0, Align::Left, 9.0, false, "999 MB", true);
-    b.text_fixed(474.0, 612.0, 90.0, Align::Left, 9.0, false, "99.9%", true);
-    b.text_fixed(
-        584.0,
+    let row = Area::new(14.0, 612.0, 872.0, 18.0);
+    let samples = ["进程名", "99.9%", "999 MB", "99.9%", "999 MB/s", "浏览器"];
+    b.repeat(
         612.0,
-        100.0,
-        Align::Left,
-        9.0,
-        false,
-        "999 MB/s",
-        true,
-    );
-    b.text_fixed(694.0, 612.0, 192.0, Align::Left, 9.0, false, "浏览器", true);
-    let row_rect = b.rects.len();
-    b.rect(14.0, 612.0, 872.0, 18.0);
-    b.list(
-        row_text,
-        6,
-        row_rect,
-        1,
         18.0,
         24,
         Rect {
@@ -1000,16 +1140,21 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
             w: 900.0,
             h: 470.0, // 预留 125%/150% 档位 pitch 吸附后的累计增量
         },
+        |b, y| {
+            let cells = (Area { y, ..row }).hsplit(&COL_W, 10.0);
+            for (cell, sample) in cells.iter().zip(samples) {
+                b.text_fixed_in(*cell, Align::Left, 9.0, false, sample, true);
+            }
+            b.rect_in(Area { y, ..row });
+        },
     );
-    b.text_fixed(
-        14.0,
-        1086.0,
-        500.0,
+    b.text_in(
+        Area::new(14.0, 1086.0, 500.0, 14.0),
         Align::Left,
+        "24 个进程 · 按 CPU 使用率排序",
         9.0,
         false,
         "24 个进程 · 按 CPU 使用率排序",
-        false,
     );
 
     b.finish(45)
@@ -1080,6 +1225,18 @@ pub fn validate(c: &BuiltCard) -> Vec<String> {
     let eps = 0.05;
 
     for (i, t) in c.texts.iter().enumerate() {
+        if t.w <= 0.0 || t.h <= 0.0 {
+            errs.push(format!(
+                "{}: text#{i} has non-positive size {:.2}x{:.2}",
+                c.id, t.w, t.h
+            ));
+        }
+        if t.max_chars > 0 && t.max_chars as f32 * t.size > t.w + eps {
+            errs.push(format!(
+                "{}: text#{i} max_chars={} × {:.1}px exceeds slot width {:.1}px",
+                c.id, t.max_chars, t.size, t.w
+            ));
+        }
         if t.x < -eps || t.y < -eps || t.x + t.w > c.w + eps || t.y + t.h > c.h + eps {
             errs.push(format!(
                 "{}: text#{i} out of card: x={:.2} y={:.2} w={:.2} h={:.2} (card {}x{})",
@@ -1125,6 +1282,13 @@ pub fn validate(c: &BuiltCard) -> Vec<String> {
             continue;
         }
         let clip = list.clip;
+        if list.pitch <= 0.0 || clip.w <= 0.0 || clip.h <= 0.0 {
+            errs.push(format!(
+                "{}: list#{li} has non-positive pitch/clip ({:.1}, clip {:.1}x{:.1})",
+                c.id, list.pitch, clip.w, clip.h
+            ));
+            continue;
+        }
         if clip.x < -eps
             || clip.y < -eps
             || clip.x + clip.w > c.w + eps
@@ -1312,6 +1476,69 @@ mod tests {
             assert!(sys.texts[row].max_chars > 0);
             assert!(sys.texts[row + 5].max_chars > 0);
         }
+    }
+
+    #[test]
+    fn area_hsplit_fills_remaining_space() {
+        let parts = Area::new(10.0, 20.0, 300.0, 40.0).hsplit(&[80.0, 0.0, 0.0], 10.0);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(
+            parts[0],
+            Area {
+                x: 10.0,
+                y: 20.0,
+                w: 80.0,
+                h: 40.0
+            }
+        );
+        // 剩余 300 − 80 − 2×10 = 200 → 每份 100
+        assert!((parts[1].w - 100.0).abs() < 1e-4);
+        // 末段右边界必须精确贴住容器右边界
+        assert!((parts[2].x + parts[2].w - 310.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn area_vsplit_and_inset() {
+        let parts = Area::new(0.0, 0.0, 200.0, 100.0).vsplit(&[30.0, 0.0], 10.0);
+        assert!((parts[1].y - 40.0).abs() < 1e-4);
+        assert!((parts[1].h - 60.0).abs() < 1e-4);
+        let inner = Area::new(10.0, 10.0, 100.0, 50.0).inset(5.0, 6.0, 7.0, 8.0);
+        assert_eq!(
+            inner,
+            Area {
+                x: 15.0,
+                y: 16.0,
+                w: 88.0,
+                h: 36.0
+            }
+        );
+    }
+
+    #[test]
+    fn area_grid_is_bounded_and_non_overlapping() {
+        let cells = Area::new(5.0, 7.0, 300.0, 200.0).grid(3, 2, 10.0);
+        assert_eq!(cells.len(), 6);
+        for c in &cells {
+            assert!(c.x >= 5.0 - 1e-4 && c.y >= 7.0 - 1e-4);
+            assert!(c.x + c.w <= 305.0 + 1e-4 && c.y + c.h <= 207.0 + 1e-4);
+            assert!(c.w > 0.0 && c.h > 0.0);
+        }
+        for i in 0..cells.len() {
+            for j in (i + 1)..cells.len() {
+                let (a, b) = (cells[i], cells[j]);
+                assert!(
+                    !overlaps((a.x, a.y, a.w, a.h), (b.x, b.y, b.w, b.h)),
+                    "cell#{i} overlaps cell#{j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "溢出容器")]
+    fn area_split_overflow_fails_build() {
+        // 60 + 60 + 10 = 130 > 100：构建期必须直接失败，而不是画出界。
+        let _ = Area::new(0.0, 0.0, 100.0, 10.0).hsplit(&[60.0, 60.0], 10.0);
     }
 
     #[test]
