@@ -1,8 +1,13 @@
-//! CPU 软件光栅：[`Canvas`] 契约的第二个实现（亚克力模式使用）。
+//! CPU 软件光栅：[`Canvas`] 契约的第二个实现，集显机器的默认后端。
 //!
 //! 与 GPU 版（`render::FrameD2D`）共用皮肤代码——这验证了 canvas 契约的
-//! 价值：换后端皮肤零改动。像素格式为预乘 BGRA（DirectComposition surface
-//! 的 Map 直接暴露同格式内存，就地混合）。
+//! 价值：换后端皮肤零改动。像素格式为预乘 BGRA：直接写 UpdateLayeredWindow
+//! 的 DIB 内存，就地混合，不做 GPU 读回。
+//!
+//! 为什么集显默认走这里：D3D11/D2D 设备会把 Intel 驱动（`igd10umt64xe.dll`、
+//! `igc64.dll`…）映射进进程，并占用几十 MB 共享显存；而卡片只是几块小图，
+//! CPU 画一帧 ~6ms（数据更新才重绘，空闲 0%），内存却省 40MB+。
+//! 独显机器仍由 `render::Renderer` 按适配器自动选 GPU。
 //!
 //! 圆角用 SDF 覆盖率抗锯齿；文字复用构建期字形图集（`glyph_atlas`）。
 
@@ -303,6 +308,54 @@ mod tests {
         // src=白 alpha 0.5 → 预乘 B=G=R=128, A=128
         assert_eq!(buf[0], 128);
         assert_eq!(buf[3], 128);
+    }
+
+    /// 性能探针（默认忽略；`cargo test --release frame_cost_probe -- --ignored --nocapture`）。
+    /// 拖动卡片时每帧会重绘全部 5 张卡，这里给出 CPU 后端的单帧预算。
+    #[test]
+    #[ignore]
+    fn frame_cost_probe() {
+        let atlas = GlyphAtlas::load().unwrap();
+        let snap = crate::layout::WidgetSnapshot::default();
+        for spec in crate::skins::SKINS {
+            let (w, h) = spec.size;
+            let mut buf = vec![0u8; w as usize * h as usize * 4];
+            let mut c = SoftwareCanvas::new(&mut buf, w as usize, h as usize, &atlas, 1.0);
+            let n = 50;
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                c.clear();
+                (spec.draw)(&mut c, &snap, spec.size);
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+            println!("{:<10} {}x{}: {:.3} ms/frame", spec.id, w, h, ms);
+        }
+
+        // 纯文字带宽：一行 ~70 字 × 200 次，报每 1000 字的混合耗时。
+        let text = "今日碎片 12:34 昨晚睡眠 5h17分 天气 23.1°C 毛毛雨 HK$ 349.40 \
+                    +3.01% 上证指数 创业板指 阿里巴巴 平安银行 美团 腾讯控股";
+        let chars = text.chars().count() as f64;
+        let mut buf = vec![0u8; 700 * 48 * 4];
+        for size in [9.0f32, 11.0, 15.0, 30.0] {
+            let n = 200;
+            let t0 = std::time::Instant::now();
+            for _ in 0..n {
+                atlas.blit(
+                    &mut buf,
+                    700,
+                    48,
+                    4.0,
+                    4.0,
+                    text,
+                    size,
+                    false,
+                    [255, 255, 255, 255],
+                    1.0,
+                );
+            }
+            let per_k = t0.elapsed().as_secs_f64() * 1000.0 / n as f64 / chars * 1000.0;
+            println!("text {size:>4.0}px: {per_k:.3} ms / 1000 chars");
+        }
     }
 
     #[test]

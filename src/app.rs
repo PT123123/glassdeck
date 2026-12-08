@@ -26,12 +26,12 @@ use windows::Win32::Foundation::RECT;
 use crate::layout::WidgetSnapshot;
 use crate::persist::{load_pos_store, save_pos};
 use crate::platform;
-use crate::render::{Card, Gpu};
+use crate::render::{Card, Renderer};
 use crate::skins::{self};
 use crate::Config;
 
 /// 为全部皮肤建卡片窗口 + 渲染目标。
-fn create_cards(gpu: &Gpu, store: &crate::persist::WidgetPosStore) -> Vec<Card> {
+fn create_cards(renderer: &Renderer, store: &crate::persist::WidgetPosStore) -> Vec<Card> {
     let mut cards: Vec<Card> = Vec::new();
     for (index, spec) in skins::SKINS.iter().enumerate() {
         let pos = store
@@ -49,7 +49,7 @@ fn create_cards(gpu: &Gpu, store: &crate::persist::WidgetPosStore) -> Vec<Card> 
             eprintln!("app: card {index} ({}) window create failed", spec.id);
             continue;
         };
-        match Card::new(gpu, index, hwnd, w, h) {
+        match renderer.create_card(index, hwnd, w, h) {
             Some(c) => cards.push(c),
             None => {
                 eprintln!("app: card {index} ({}) render target failed", spec.id);
@@ -62,11 +62,16 @@ fn create_cards(gpu: &Gpu, store: &crate::persist::WidgetPosStore) -> Vec<Card> 
 }
 
 /// 引擎只做调度：皮肤自己决定画什么（`SkinSpec::draw`）。
-fn render_all(gpu: &Gpu, cards: &[Card], snapshot: &WidgetSnapshot) {
+fn render_all(renderer: &Renderer, cards: &[Card], snapshot: &WidgetSnapshot) {
     for card in cards {
-        let spec = &skins::SKINS[card.index()];
-        card.present(gpu, |f| (spec.draw)(f, snapshot, spec.size));
+        render_card(renderer, card, snapshot);
     }
+}
+
+/// 只重绘一张卡（拖动时亚克力取景变化用）。
+fn render_card(renderer: &Renderer, card: &Card, snapshot: &WidgetSnapshot) {
+    let spec = &skins::SKINS[card.index()];
+    renderer.present(card, |f| (spec.draw)(f, snapshot, spec.size));
 }
 
 // ================================================================ 独立进程入口
@@ -98,11 +103,13 @@ pub fn run(cfg: &Config) {
         Some("layered") => crate::Backdrop::Layered,
         _ => store.backdrop().unwrap_or(cfg.backdrop),
     };
-    let mut gpu: Option<Gpu> = Gpu::new();
-    let Some(gpu) = gpu.take() else {
-        eprintln!("app: GPU init failed");
+    // 渲染后端：集显默认 CPU 软件光栅（不创建 D3D 设备、不加载显卡驱动），
+    // 独显默认 GPU；GLASSDECK_RENDER=gpu|software 可强制覆盖。
+    let Some(renderer) = Renderer::new() else {
+        eprintln!("app: renderer init failed");
         return;
     };
+    eprintln!("app: render backend = {}", renderer.backend().name());
     crate::backdrop::set_enabled(backdrop == crate::Backdrop::Acrylic);
     if !platform::register_class() {
         eprintln!("app: class register failed");
@@ -116,7 +123,7 @@ pub fn run(cfg: &Config) {
     let mut z_mode = store.z_mode();
     platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
     platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
-    let mut cards: Vec<Card> = create_cards(&gpu, &store);
+    let mut cards: Vec<Card> = create_cards(&renderer, &store);
     if cards.is_empty() {
         eprintln!("app: no card created");
         return;
@@ -140,7 +147,7 @@ pub fn run(cfg: &Config) {
 
     // 初次数据：读当前数据文件；读不到就渲染空态（宿主还没起过）
     let mut snapshot = crate::layout::load_snapshot(&cfg.state_path).unwrap_or_default();
-    render_all(&gpu, &cards, &snapshot);
+    render_all(&renderer, &cards, &snapshot);
     for card in &cards {
         platform::show_window(card.hwnd());
     }
@@ -182,7 +189,7 @@ pub fn run(cfg: &Config) {
                     save_pos(&store);
                     platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
                     crate::backdrop::set_enabled(backdrop == crate::Backdrop::Acrylic);
-                    render_all(&gpu, &cards, &snapshot);
+                    render_all(&renderer, &cards, &snapshot);
                 }
                 crate::context_menu::MenuCmd::Refresh => {
                     last_stamp = None; // 强制下一轮重读
@@ -269,7 +276,7 @@ pub fn run(cfg: &Config) {
             feed_dirty = true;
         }
         if feed_dirty && !cards.is_empty() {
-            render_all(&gpu, &cards, &snapshot);
+            render_all(&renderer, &cards, &snapshot);
         }
 
         // ---- 数据监视：宿主每次落盘（同步/设置变更）这里就会重绘 ----
@@ -279,7 +286,7 @@ pub fn run(cfg: &Config) {
                 if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
                     snapshot = snap;
                     if !cards.is_empty() {
-                        render_all(&gpu, &cards, &snapshot);
+                        render_all(&renderer, &cards, &snapshot);
                     }
                     last_today = snapshot.today();
                 }
@@ -291,16 +298,24 @@ pub fn run(cfg: &Config) {
         if !moved.is_empty() && !cards.is_empty() {
             let mut store = load_pos_store();
             let mut parts: Vec<String> = Vec::new();
-            for (idx, (x, y)) in moved {
-                if let Some(spec) = skins::SKINS.get(idx) {
-                    store.positions.insert(spec.id.to_string(), (x, y));
+            for (idx, (x, y)) in &moved {
+                if let Some(spec) = skins::SKINS.get(*idx) {
+                    store.positions.insert(spec.id.to_string(), (*x, *y));
                     parts.push(format!("{}={},{}", spec.id, x, y));
                 }
             }
             eprintln!("app: persist {}", parts.join(" "));
             save_pos(&store);
-            // 位置变了 → 壁纸模糊取景也变了，重绘一次。
-            render_all(&gpu, &cards, &snapshot);
+            // 拖动只是移动窗口：layered 模式下卡片内容与位置无关，不必重绘
+            // （CPU 后端整帧 ~6ms，拖动时每帧重绘 5 张卡会白烧一个核）。
+            // 亚克力底图要按新位置重新取景，只重绘移动的那几张卡。
+            if backdrop == crate::Backdrop::Acrylic {
+                for (idx, _) in &moved {
+                    if let Some(card) = cards.iter().find(|c| c.index() == *idx) {
+                        render_card(&renderer, card, &snapshot);
+                    }
+                }
+            }
         } else if !moved.is_empty() {
             // 没有卡片可归属：放回队列，等维护循环重建窗口后再落盘
             platform::return_moved(moved);
@@ -316,7 +331,7 @@ pub fn run(cfg: &Config) {
             last_today = today;
             snapshot.now_millis = local_now_millis();
             if !cards.is_empty() {
-                render_all(&gpu, &cards, &snapshot);
+                render_all(&renderer, &cards, &snapshot);
             }
         }
 
@@ -326,7 +341,7 @@ pub fn run(cfg: &Config) {
             last_maint = Instant::now();
             // 壁纸换图/分辨率变化：刷新底图并重绘一次（内部 30s 节流）。
             if crate::backdrop::refresh(false) && !cards.is_empty() {
-                render_all(&gpu, &cards, &snapshot);
+                render_all(&renderer, &cards, &snapshot);
             }
             if let Some(new_anchor) = platform::find_desktop_anchor() {
                 anchor = new_anchor;
@@ -334,9 +349,9 @@ pub fn run(cfg: &Config) {
             if platform::card_window_count() != skins::SKINS.len() {
                 cards.clear(); // 销毁旧窗口（Drop：DestroyWindow + 释放目标）
                 let store = load_pos_store();
-                let new_cards = create_cards(&gpu, &store);
+                let new_cards = create_cards(&renderer, &store);
                 if !new_cards.is_empty() {
-                    render_all(&gpu, &new_cards, &snapshot);
+                    render_all(&renderer, &new_cards, &snapshot);
                     for card in &new_cards {
                         platform::show_window(card.hwnd());
                     }
