@@ -24,12 +24,21 @@ use std::collections::HashMap;
 /// 预生成的缩放档位（与 Windows 100% / 125% / 150% 对应）。
 pub const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
 
+/// 卡片内容与卡片边缘的最小距离（96dpi 逻辑像素）。
+///
+/// 这是「内容 ↔ 边缘」的统一边界：[`validate`] 断言全部文字槽/矩形
+/// （列表 clip 除外——它只是裁剪区，不是墨迹）都收在
+/// `[CARD_PAD, 边长-CARD_PAD]` 里，越线 `cargo build` 直接失败。
+/// 文字槽的设计框（1.35em 行高）比真实墨迹更高，因此真实墨迹边距
+/// ≥ CARD_PAD，视觉上不会贴边。
+pub const CARD_PAD: f32 = 14.0;
+
 /// 卡片逻辑尺寸（必须与 `skins::SKINS` 注册表一致，有测试锁死）。
 pub const CARD_SIZES: [(&str, f32, f32); 5] = [
     ("fragment", 220.0, 212.0),
     ("sleep", 360.0, 280.0),
-    ("weather", 320.0, 372.0),
-    ("stock", 250.0, 165.0),
+    ("weather", 320.0, 384.0),
+    ("stock", 250.0, 174.0),
     ("lyrics", 560.0, 150.0),
 ];
 
@@ -72,13 +81,17 @@ pub struct ListSpec {
     pub clip: Rect,
 }
 
-/// 一个静态矩形（分隔线、条形容器、图表槽位等）。
+/// 一个静态矩形。`bg=false`（默认）是**前景墨迹**——分隔线、图表槽、
+/// 量条/柱条轨道，文字必须与它保持距离（[`validate`] 断言）；
+/// `bg=true` 是**背景容器**——卡片底、徽章底这类垫在文字下面的填充，
+/// 文字落在它上面是合法的，不参与文字压线校验。
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    pub bg: bool,
 }
 
 // ================================================================ 布局 DSL（构建期）
@@ -592,6 +605,7 @@ impl<'a> Builder<'a> {
             y: self.px(clip.y),
             w: self.px(clip.x + clip.w) - self.px(clip.x),
             h: self.px(clip.y + clip.h) - self.px(clip.y),
+            bg: true, // clip 只是裁剪区，不是墨迹
         };
         self.lists.push(BuiltList {
             first_text: first_text as u16,
@@ -605,8 +619,17 @@ impl<'a> Builder<'a> {
         self.lists.len() - 1
     }
 
-    /// 静态矩形：四条边都吸附到设备像素。
+    /// 静态矩形：四条边都吸附到设备像素（前景墨迹，禁文字压线）。
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32) -> usize {
+        self.rect_kind(x, y, w, h, false)
+    }
+
+    /// 背景容器矩形（文字可以落在它上面，如卡片底）。
+    fn rect_bg(&mut self, x: f32, y: f32, w: f32, h: f32) -> usize {
+        self.rect_kind(x, y, w, h, true)
+    }
+
+    fn rect_kind(&mut self, x: f32, y: f32, w: f32, h: f32, bg: bool) -> usize {
         let x0 = self.px(x);
         let y0 = self.px(y);
         let x1 = self.px(x + w);
@@ -616,6 +639,7 @@ impl<'a> Builder<'a> {
             y: y0,
             w: (x1 - x0).max(1.0 / self.scale),
             h: (y1 - y0).max(1.0 / self.scale),
+            bg,
         });
         self.rects.len() - 1
     }
@@ -657,7 +681,12 @@ impl<'a> Builder<'a> {
 
     /// 在容器内注册静态矩形。
     fn rect_in(&mut self, a: Area) -> usize {
-        self.rect(a.x, a.y, a.w, a.h)
+        self.rect_kind(a.x, a.y, a.w, a.h, false)
+    }
+
+    /// 在容器内注册**背景**矩形（卡片底等，允许文字落在上面）。
+    fn rect_bg_in(&mut self, a: Area) -> usize {
+        self.rect_kind(a.x, a.y, a.w, a.h, true)
     }
 
     /// `Repeat`：`row` 闭包只声明第 0 行模板（在给定 y 上），
@@ -720,9 +749,9 @@ fn fragment(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let (w, h) = (CARD_SIZES[0].1, CARD_SIZES[0].2);
     let mut b = Builder::new("fragment", w, h, scale, m);
 
-    b.text(14.0, 7.0, Align::Left, "今日碎片", 11.0, true, "今日碎片");
-    b.text(206.0, 9.0, Align::Right, "23:59", 8.0, false, "23:59");
-    b.text(14.0, 27.0, Align::Left, "888 天", 8.0, false, "8888 天");
+    b.text(14.0, 14.0, Align::Left, "今日碎片", 11.0, true, "今日碎片");
+    b.text(206.0, 14.0, Align::Right, "23:59", 8.0, false, "23:59");
+    b.text(14.0, 31.0, Align::Left, "888 天", 8.0, false, "8888 天");
     b.text(
         14.0,
         176.0,
@@ -752,6 +781,7 @@ fn fragment(scale: f32, m: &dyn Metrics) -> BuiltCard {
         y: y0,
         w: grid_w,
         h: grid_h,
+        bg: false,
     });
 
     b.finish(slots::fragment::N)
@@ -763,7 +793,7 @@ fn sleep(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let (w, h) = (CARD_SIZES[1].1, CARD_SIZES[1].2);
     let mut b = Builder::new("sleep", w, h, scale, m);
 
-    b.text(18.0, 11.0, Align::Left, "昨晚睡眠", 12.0, true, "昨晚睡眠");
+    b.text(18.0, 14.0, Align::Left, "昨晚睡眠", 12.0, true, "昨晚睡眠");
     b.text(
         342.0,
         14.0,
@@ -816,6 +846,7 @@ fn sleep(scale: f32, m: &dyn Metrics) -> BuiltCard {
             y: 186.0,
             w: 360.0,
             h: 72.0,
+            bg: false,
         },
     );
 
@@ -829,15 +860,15 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let mut b = Builder::new("weather", w, h, scale, m);
 
     const RIGHT: f32 = 304.0;
-    let info_rows = [200.0f32, 217.0, 234.0];
+    let info_rows = [206.0f32, 223.0, 240.0];
     let slot_cx = [34.0f32, 70.0, 106.0, 142.0, 178.0, 214.0, 250.0, 286.0];
 
     // ---- 顶部 ----
-    b.text(20.0, 8.0, Align::Left, "☀", 34.0, false, "☀");
-    b.text(304.0, 4.0, Align::Right, "-40.0°C", 28.0, true, "-40.0°C");
+    b.text(20.0, 14.0, Align::Left, "☀", 34.0, false, "☀");
+    b.text(304.0, 14.0, Align::Right, "-40.0°C", 28.0, true, "-40.0°C");
     b.text(
         RIGHT,
-        44.0,
+        54.0,
         Align::Right,
         "体感 -40.0°",
         10.0,
@@ -846,7 +877,7 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     );
     b.text(
         160.0,
-        60.0,
+        70.0,
         Align::Center,
         "强雷暴伴冰雹",
         18.0,
@@ -855,12 +886,12 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     );
 
     // ---- 三日预报 ----
-    b.text(16.0, 98.0, Align::Left, "日期", 9.0, false, "日期");
-    b.text(94.0, 98.0, Align::Left, "天气", 9.0, false, "天气");
-    b.text(262.0, 98.0, Align::Right, "高 / 低", 9.0, false, "高 / 低");
-    b.text(RIGHT, 98.0, Align::Right, "概率", 9.0, false, "概率");
+    b.text(16.0, 104.0, Align::Left, "日期", 9.0, false, "日期");
+    b.text(94.0, 104.0, Align::Left, "天气", 9.0, false, "天气");
+    b.text(262.0, 104.0, Align::Right, "高 / 低", 9.0, false, "高 / 低");
+    b.text(RIGHT, 104.0, Align::Right, "概率", 9.0, false, "概率");
     // 三日预报：只放 1 行模板（5 个文字 + 1 条量条轨道）。
-    let y = 116.0;
+    let y = 122.0;
     b.text(16.0, y, Align::Left, "12/08", 10.0, false, "12/08");
     b.text(64.0, y - 2.0, Align::Left, "☀", 14.0, false, "☀");
     b.text(
@@ -891,9 +922,10 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
         3,
         Rect {
             x: 0.0,
-            y: 112.0,
+            y: 118.0,
             w: 320.0,
-            h: 84.0,
+            h: 80.0,
+            bg: false,
         },
     );
 
@@ -918,7 +950,7 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     // ---- 未来 2 小时降水 ----
     b.text(
         16.0,
-        262.0,
+        268.0,
         Align::Left,
         "未来 2 小时降水",
         10.0,
@@ -927,7 +959,7 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     );
     b.text(
         RIGHT,
-        263.0,
+        269.0,
         Align::Right,
         "峰值 999.9 mm",
         9.0,
@@ -935,13 +967,13 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
         "峰值 999.9 mm",
     );
     for &cx in &slot_cx {
-        b.text(cx, 280.0, Align::Center, "100%", 8.0, false, "100%");
-        b.text(cx, 334.0, Align::Center, "23:59", 8.0, false, "23:59");
-        b.points.push((cx, 330.0));
+        b.text(cx, 286.0, Align::Center, "100%", 8.0, false, "100%");
+        b.text(cx, 340.0, Align::Center, "23:59", 8.0, false, "23:59");
+        b.points.push((cx, 336.0));
     }
     b.text(
         160.0,
-        352.0,
+        356.0,
         Align::Center,
         "广州 · 黄埔区 · 开源大道东 · 23:59 更新",
         9.0,
@@ -950,13 +982,13 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     );
 
     // ---- 固定矩形 ----
-    b.rect(16.0, 294.0, 288.0, 36.0); // CHART（y+h = 基线 330）
-    b.rect(16.0, 92.0, 288.0, 1.0); // SEP1
-    b.rect(16.0, 192.0, 288.0, 1.0); // SEP2
-    b.rect(16.0, 254.0, 288.0, 1.0); // SEP3
-    b.rect(272.0, 131.0, 32.0, 3.0);
+    b.rect(16.0, 300.0, 288.0, 36.0); // CHART（y+h = 基线 336）
+    b.rect(16.0, 98.0, 288.0, 1.0); // SEP1
+    b.rect(16.0, 198.0, 288.0, 1.0); // SEP2
+    b.rect(16.0, 260.0, 288.0, 1.0); // SEP3
+    b.rect(272.0, 137.0, 32.0, 3.0);
     for &cx in &slot_cx {
-        b.rect(cx - 9.0, 294.0, 18.0, 36.0);
+        b.rect(cx - 9.0, 300.0, 18.0, 36.0);
     }
 
     b.finish(slots::weather::N)
@@ -970,17 +1002,17 @@ fn stock(scale: f32, m: &dyn Metrics) -> BuiltCard {
 
     b.text(
         14.0,
-        9.0,
+        14.0,
         Align::Left,
         "贵州茅台  600519",
         11.0,
         true,
         "贵州茅台  600519",
     );
-    b.text(236.0, 10.0, Align::Right, "已收盘", 9.0, false, "已收盘");
+    b.text(236.0, 14.0, Align::Right, "已收盘", 9.0, false, "已收盘");
     b.text(
         14.0,
-        28.0,
+        32.0,
         Align::Left,
         "HK$ 9999.99",
         24.0,
@@ -989,7 +1021,7 @@ fn stock(scale: f32, m: &dyn Metrics) -> BuiltCard {
     );
     b.text(
         14.0,
-        64.0,
+        68.0,
         Align::Left,
         "+99.99   +99.99%",
         11.0,
@@ -1016,7 +1048,7 @@ fn stock(scale: f32, m: &dyn Metrics) -> BuiltCard {
         "99分钟前刷新",
     );
 
-    b.rect(12.0, 82.0, 226.0, 44.0);
+    b.rect(14.0, 86.0, 222.0, 40.0);
 
     b.finish(slots::stock::N)
 }
@@ -1035,7 +1067,7 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let mut b = Builder::new("sysdash", w, h, scale, m);
 
     // ---- 顶部工具栏：HStack 自动排 9 个按钮 ----
-    let bar = Area::new(14.0, 6.0, 872.0, 24.0).hsplit(
+    let bar = Area::new(14.0, 14.0, 872.0, 24.0).hsplit(
         &[300.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0, 46.0],
         6.0,
     );
@@ -1055,7 +1087,7 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
     }
     b.text(
         886.0,
-        34.0,
+        42.0,
         Align::Right,
         "每 2s 刷新 · 24 个进程 · CPU 排序",
         9.0,
@@ -1084,8 +1116,9 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
     }
     for (cell, m) in cells.iter().zip(metrics.iter()) {
         let (label, value) = *m;
-        b.rect_in(*cell); // 卡底
-        let chart = cell.inset(10.0, 26.0, 10.0, 10.0);
+        b.rect_bg_in(*cell); // 卡底（背景容器，文字落在上面合法）
+        // 图表槽下方留 22px 给时间轴标签；标签行与图表槽分离，不压线。
+        let chart = cell.inset(10.0, 40.0, 10.0, 22.0);
         b.rect_in(chart); // 图表槽
         for k in 1..4 {
             b.rect(chart.x, chart.y + chart.h * k as f32 / 4.0, chart.w, 1.0);
@@ -1094,7 +1127,7 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
         b.text_in(head[0], Align::Left, label, 10.0, true, label);
         b.text_in(head[1], Align::Right, value, 10.0, false, value);
         b.text_in(
-            Area::new(chart.x + 3.0, chart.y + 2.0, 60.0, 12.0),
+            Area::new(chart.x + 3.0, cell.y + 24.0, 60.0, 12.0),
             Align::Left,
             "100%",
             8.0,
@@ -1102,7 +1135,7 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
             "100%",
         );
         b.text_in(
-            Area::new(cell.x + 13.0, cell.y + 92.0, 90.0, 14.0),
+            Area::new(cell.x + 13.0, cell.y + 100.0, 90.0, 14.0),
             Align::Left,
             "-30s",
             8.0,
@@ -1110,7 +1143,7 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
             "-30s",
         );
         b.text_in(
-            Area::new(cell.x + 300.0, cell.y + 92.0, 120.0, 14.0),
+            Area::new(cell.x + 300.0, cell.y + 100.0, 120.0, 14.0),
             Align::Right,
             "现在",
             8.0,
@@ -1139,13 +1172,14 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
             y: 606.0,
             w: 900.0,
             h: 470.0, // 预留 125%/150% 档位 pitch 吸附后的累计增量
+            bg: false,
         },
         |b, y| {
             let cells = (Area { y, ..row }).hsplit(&COL_W, 10.0);
             for (cell, sample) in cells.iter().zip(samples) {
                 b.text_fixed_in(*cell, Align::Left, 9.0, false, sample, true);
             }
-            b.rect_in(Area { y, ..row });
+            // 不放整行背景矩形：文字压矩形是 validate 明令禁止的压线形态。
         },
     );
     b.text_in(
@@ -1168,8 +1202,8 @@ fn lyrics(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let (w, h) = (CARD_SIZES[4].1, CARD_SIZES[4].2);
     let mut b = Builder::new("lyrics", w, h, scale, m);
 
-    b.rect(16.0, 13.0, 60.0, 60.0); // 封面
-    b.text_fixed(88.0, 13.0, 340.0, Align::Left, 13.0, false, "歌名", true);
+    b.rect(16.0, 14.0, 60.0, 60.0); // 封面（进度条在文本列，不再横穿封面）
+    b.text_fixed(88.0, 14.0, 340.0, Align::Left, 13.0, false, "歌名", true);
     b.text_fixed(88.0, 35.0, 340.0, Align::Left, 10.0, false, "歌手", true);
     b.text_fixed(
         436.0,
@@ -1181,7 +1215,7 @@ fn lyrics(scale: f32, m: &dyn Metrics) -> BuiltCard {
         "3:45 / 4:20",
         false,
     );
-    b.rect(16.0, 55.0, 528.0, 2.0); // 进度轨道
+    b.rect(88.0, 56.0, 456.0, 2.0); // 进度轨道（右对齐文本列，避开封面里的均衡器条）
     b.text_fixed(
         16.0,
         78.0,
@@ -1218,11 +1252,60 @@ fn lyrics(scale: f32, m: &dyn Metrics) -> BuiltCard {
 
 // ================================================================ 构建期校验
 
-/// 校验一张卡：越界、文字槽位互相重叠、文字侵入 keepout、网格越界/重叠。
+/// 校验一张卡：越界、贴边（CARD_PAD）、文字槽位互相重叠、文字压矩形
+/// （分隔线/图表槽/量条轨道）、文字侵入 keepout、网格越界/重叠。
 /// 返回全部问题描述；空 = 通过（build.rs 在非空时让构建失败）。
 pub fn validate(c: &BuiltCard) -> Vec<String> {
     let mut errs = Vec::new();
     let eps = 0.05;
+    // 有效阈值 = CARD_PAD - 1：右/居中槽位的框宽含 +0.5px 安全边、x 再经
+    // 设备像素吸附，框边界最多比锚点超出 ~1px；真实墨迹只会更靠内。
+    let pad = CARD_PAD - 1.0;
+
+    // 内容一律收在 [CARD_PAD, 边长-CARD_PAD] 里（列表 clip 除外）。
+    for (i, t) in c.texts.iter().enumerate() {
+        if t.x < pad || t.y < pad || t.x + t.w > c.w - pad || t.y + t.h > c.h - pad {
+            errs.push(format!(
+                "{}: text#{i} violates CARD_PAD {pad:.0}: x={:.2} y={:.2} w={:.2} h={:.2} (card {}x{})",
+                c.id, t.x, t.y, t.w, t.h, c.w, c.h
+            ));
+        }
+    }
+    for (k, r) in c.rects.iter().enumerate() {
+        if r.x < pad || r.y < pad || r.x + r.w > c.w - pad || r.y + r.h > c.h - pad {
+            errs.push(format!(
+                "{}: rect#{k} violates CARD_PAD {pad:.0}: ({:.1},{:.1} {:.1}x{:.1}) (card {}x{})",
+                c.id, r.x, r.y, r.w, r.h, c.w, c.h
+            ));
+        }
+    }
+    if c.cell_size > 0.0 {
+        for (i, &(x, y)) in c.points.iter().enumerate() {
+            if x < pad || y < pad || x + c.cell_size > c.w - pad || y + c.cell_size > c.h - pad {
+                errs.push(format!(
+                    "{}: cell#{i} violates CARD_PAD {pad:.0} at ({:.1},{:.1}) size {:.1}",
+                    c.id, x, y, c.cell_size
+                ));
+            }
+        }
+    }
+
+    // 文字（含列表行模板）不得压在**前景**矩形墨迹上：分隔线、图表槽、
+    // 量条轨道都是会真实着色的元素，压线即视觉重叠。背景容器（卡片底）
+    // 上落文字是合法形态，跳过。
+    for (i, t) in c.texts.iter().enumerate() {
+        for (k, r) in c.rects.iter().enumerate() {
+            if r.bg {
+                continue;
+            }
+            if overlaps((t.x, t.y, t.w, t.h), (r.x, r.y, r.w, r.h)) {
+                errs.push(format!(
+                    "{}: text#{i} ({:.1},{:.1} {:.1}x{:.1}) overlaps rect#{k} ({:.1},{:.1} {:.1}x{:.1})",
+                    c.id, t.x, t.y, t.w, t.h, r.x, r.y, r.w, r.h
+                ));
+            }
+        }
+    }
 
     for (i, t) in c.texts.iter().enumerate() {
         if t.w <= 0.0 || t.h <= 0.0 {
@@ -1392,7 +1475,7 @@ pub fn validate(c: &BuiltCard) -> Vec<String> {
     errs
 }
 
-fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+pub(crate) fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     a.0 < b.0 + b.2 - 0.01
         && b.0 < a.0 + a.2 - 0.01
         && a.1 < b.1 + b.3 - 0.01

@@ -130,11 +130,12 @@ fn emit_card(out: &mut String, name: &str, tiers: &[design::BuiltCard]) {
         for r in &c.rects {
             writeln!(
                 out,
-                "            crate::design::Rect {{ x: {}, y: {}, w: {}, h: {} }},",
+                "            crate::design::Rect {{ x: {}, y: {}, w: {}, h: {}, bg: {} }},",
                 num(r.x),
                 num(r.y),
                 num(r.w),
-                num(r.h)
+                num(r.h),
+                r.bg
             )
             .unwrap();
         }
@@ -151,7 +152,7 @@ fn emit_card(out: &mut String, name: &str, tiers: &[design::BuiltCard]) {
                 out,
                 "            crate::design::ListSpec {{ first_text: {}, text_count: {}, \
                  first_rect: {}, rect_count: {}, pitch: {}, capacity: {}, \
-                 clip: crate::design::Rect {{ x: {}, y: {}, w: {}, h: {} }} }},",
+                 clip: crate::design::Rect {{ x: {}, y: {}, w: {}, h: {}, bg: true }} }},",
                 list.first_text,
                 list.text_count,
                 list.first_rect,

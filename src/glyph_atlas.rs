@@ -370,4 +370,27 @@ mod tests {
         let w = a.text_width("12:34", 9.0, false);
         assert!(w > 10.0 && w < 60.0, "unexpected width {w}");
     }
+
+    /// 临时探针：打印字体 baseline 与关键字形度量（排查布局压线用）。
+    #[test]
+    #[ignore]
+    fn dump_font_metrics() {
+        let a = GlyphAtlas::load().unwrap();
+        for (size, bold) in [(8.0f32, false), (9.0, false), (11.0, true), (28.0, false), (34.0, false)] {
+            let f = a.font(size, bold).unwrap();
+            println!(
+                "font size={size} bold={bold} atlas_size={} baseline={:.2}",
+                f.size, f.baseline
+            );
+            for ch in ['日', '期', '概', '率', '0', '8', ':', '/', '°', 'C', '☂', '☀'] {
+                match f.glyph(ch) {
+                    Some(g) => println!(
+                        "  {ch:?} advance={:.2} bx={:.2} by={:.2} w={} h={}",
+                        g.advance, g.bx, g.by, g.w, g.h
+                    ),
+                    None => println!("  {ch:?} MISSING"),
+                }
+            }
+        }
+    }
 }

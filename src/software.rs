@@ -361,6 +361,361 @@ mod tests {
         assert_eq!(buf[3], 128);
     }
 
+    /// 离屏渲染验收（默认忽略；人工排查布局时跑）：
+    /// `cargo test --release dump_card_renders -- --ignored --nocapture`
+    ///
+    /// 把全部皮肤按 1.0 / 1.25 / 1.5 三档用**样例数据**渲染成 PNG 写到
+    /// `target/card_renders/`，并打印真实墨迹（字形 bx/by/h，非设计稿框）
+    /// 的边缘边距与「文字 vs 矩形」重叠分析——用户肉眼看到的贴边/压线
+    /// 只有这条路能复现。
+    #[test]
+    #[ignore]
+    fn dump_card_renders() {
+        let atlas = GlyphAtlas::load().unwrap();
+        let snap = sample_snapshot();
+        inject_sample_feeds();
+        let dir = std::path::Path::new("target/card_renders");
+        let _ = std::fs::create_dir_all(dir);
+
+        for &scale in &[1.0f32, 1.25, 1.5] {
+            println!("\n=== ink analysis @ scale {scale} ===");
+            for spec in crate::skins::SKINS {
+                let (lw, lh) = spec.size;
+                let pw = (lw * scale).ceil() as usize;
+                let ph = (lh * scale).ceil() as usize;
+                let mut buf = vec![0u8; pw * ph * 4];
+                let mut runs: Vec<TextRunRec> = Vec::new();
+                {
+                    let mut c = SoftwareCanvas::new(&mut buf, pw, ph, &atlas, scale);
+                    c.clear();
+                    let mut rec = RecordCanvas {
+                        inner: &mut c,
+                        runs: &mut runs,
+                    };
+                    (spec.draw)(&mut rec, &snap, spec.size);
+                    c.flush_text();
+                }
+                let path = dir.join(format!("{}@{}.png", spec.id, scale));
+                write_png(&path, pw, ph, &buf);
+                dump_ink_analysis(&atlas, scale, spec, &runs);
+            }
+        }
+    }
+
+    /// 验收用样例快照（覆盖各皮肤的典型/最坏文案长度）。
+    fn sample_snapshot() -> crate::layout::WidgetSnapshot {
+        use crate::layout::SleepNight;
+        let base = crate::timeutil::ymd_to_epoch_day(2026, 12, 8);
+        let mk = |day: i64, total: i64| SleepNight {
+            epoch_day: day,
+            total_minutes: total,
+            bed_minutes: 1390,
+            wake_minutes: 420,
+            deep_minutes: total / 4,
+            light_minutes: total / 2,
+            rem_minutes: total - total / 4 - total / 2,
+        };
+        crate::layout::WidgetSnapshot {
+            sleeps: vec![mk(base, 699), mk(base - 1, 583), mk(base - 2, 441)],
+            usage_days: (0..56).rev().map(|i| (base - i, 3600 + i * 137)).collect(),
+            screen_last: Some(((base * 86_400 - 3600) * 1000, (base * 86_400) * 1000)),
+            weather: None,
+            stocks: vec![],
+            now_millis: (base * 86_400 + 14 * 3600) * 1000,
+        }
+    }
+
+    /// 给天气/行情卡注入样例数据（走运行时同一读取路径 `feed::weather()`）。
+    fn inject_sample_feeds() {
+        use crate::feed::{FcDay, PrecipSlot, StockCard, TrendMode, WeatherFull};
+        let now = crate::feed::now_secs() * 1000;
+        let weather = WeatherFull {
+            area: "广州 · 黄埔区 · 开源大道东",
+            code: 61,
+            is_day: true,
+            temp: Some(23.4),
+            feels: Some(24.1),
+            humidity: Some(87.0),
+            wind: Some(12.3),
+            wind_dir: Some(45),
+            precip: Some(0.5),
+            rise: "06:55".into(),
+            set: "17:45".into(),
+            uv: Some(3.2),
+            rain_sum: Some(12.3),
+            days: [
+                FcDay {
+                    date: "12/08".into(),
+                    code: 61,
+                    hi: Some(24.1),
+                    lo: Some(19.2),
+                    pop: Some(80.0),
+                },
+                FcDay {
+                    date: "12/09".into(),
+                    code: 3,
+                    hi: Some(22.0),
+                    lo: Some(18.0),
+                    pop: Some(40.0),
+                },
+                FcDay {
+                    date: "12/10".into(),
+                    code: 0,
+                    hi: Some(25.0),
+                    lo: Some(17.0),
+                    pop: Some(10.0),
+                },
+            ],
+            slots: [
+                PrecipSlot { time: "14:00".into(), mm: Some(0.8), prob: Some(90.0) },
+                PrecipSlot { time: "14:15".into(), mm: Some(0.5), prob: Some(85.0) },
+                PrecipSlot { time: "14:30".into(), mm: Some(0.2), prob: Some(60.0) },
+                PrecipSlot { time: "14:45".into(), mm: Some(0.0), prob: Some(30.0) },
+                PrecipSlot { time: "15:00".into(), mm: None, prob: Some(20.0) },
+                PrecipSlot { time: "15:15".into(), mm: None, prob: Some(10.0) },
+                PrecipSlot { time: "15:30".into(), mm: None, prob: Some(5.0) },
+                PrecipSlot { time: "15:45".into(), mm: None, prob: Some(0.0) },
+            ],
+            peak_mm: Some(0.8),
+            fetched_ms: now,
+        };
+        let stock = StockCard {
+            secid: "116.00700".into(),
+            name: "腾讯控股".into(),
+            code: "00700".into(),
+            currency: "HK$",
+            price: Some(363.4),
+            prev_close: Some(360.0),
+            chg: Some(3.4),
+            pct: Some(0.94),
+            open: Some(358.0),
+            high: Some(365.0),
+            low: Some(357.2),
+            mode: TrendMode::Intraday,
+            limit: 80,
+            trend: (0..80)
+                .map(|i| 358.0 + (i as f64 * 0.7).sin() * 4.0 + i as f64 * 0.06)
+                .collect(),
+            fetched_ms: now,
+        };
+        crate::feed::inject_for_render(Some(stock), Some(weather));
+    }
+
+    /// 逐字符串的精确墨迹分析：RecordCanvas 记下皮肤发出的每个 text() 调用，
+    /// 按图集里**实际用到的字形**算墨迹框（非设计稿 1.35em 假设框），对照
+    /// 编译期矩形（分隔线/图表槽/量条轨道）与卡片边缘，打印压线与边距。
+    fn dump_ink_analysis(atlas: &GlyphAtlas, scale: f32, spec: &crate::skins::SkinSpec, runs: &[TextRunRec]) {
+        use crate::design::overlaps;
+        let table = compiled_card(spec.id, scale);
+        let mut worst_top = f32::MAX;
+        let mut worst_left = f32::MAX;
+        let mut worst_right = f32::MAX;
+        let mut worst_bottom = f32::MIN;
+        let mut hits: Vec<String> = Vec::new();
+        for (i, r) in runs.iter().enumerate() {
+            let Some(f) = atlas.font(r.size, r.bold) else {
+                continue;
+            };
+            let baseline = r.y + f.baseline;
+            let (mut top, mut bottom, mut left, mut right) =
+                (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            let mut pen = r.x;
+            for ch in r.s.chars() {
+                match f.glyph(ch) {
+                    Some(g) if g.w > 0 && g.h > 0 => {
+                        let gx0 = pen + g.bx;
+                        let gx1 = gx0 + g.w as f32;
+                        let gy0 = baseline - g.by;
+                        let gy1 = gy0 + g.h as f32;
+                        top = top.min(gy0);
+                        bottom = bottom.max(gy1);
+                        left = left.min(gx0);
+                        right = right.max(gx1);
+                        pen += g.advance;
+                    }
+                    _ => pen += f.size * 0.5,
+                }
+            }
+            if top > bottom {
+                continue; // 空串/无墨迹
+            }
+            worst_top = worst_top.min(top);
+            worst_bottom = worst_bottom.max(bottom);
+            worst_left = worst_left.min(left);
+            worst_right = worst_right.min(table.w - right);
+            for (k, rc) in table.rects.iter().enumerate() {
+                if overlaps(
+                    (left, top, right - left, bottom - top),
+                    (rc.x, rc.y, rc.w, rc.h),
+                ) {
+                    hits.push(format!(
+                        "run{i} {:?} ink ({left:.1},{top:.1})..({right:.1},{bottom:.1}) × rect#{k} ({:.1},{:.1} {:.1}x{:.1})",
+                        r.s, rc.x, rc.y, rc.w, rc.h
+                    ));
+                }
+            }
+        }
+        println!(
+            "{} {}x{}: ink margins top={:.1} left={:.1} right={:.1} bottom={:.1}",
+            spec.id, table.w, table.h, worst_top, worst_left, worst_right, table.h - worst_bottom
+        );
+        for o in &hits {
+            println!("  OVERLAP {o}");
+        }
+    }
+
+    struct TextRunRec {
+        x: f32,
+        y: f32,
+        s: String,
+        size: f32,
+        bold: bool,
+    }
+
+    /// 包一层 SoftwareCanvas，把 text() 调用记下来供墨迹分析。
+    struct RecordCanvas<'a, 'b> {
+        inner: &'a mut SoftwareCanvas<'b>,
+        runs: &'a mut Vec<TextRunRec>,
+    }
+
+    impl Canvas for RecordCanvas<'_, '_> {
+        fn fill_rounded(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4]) {
+            self.inner.fill_rounded(x, y, w, h, r, rgba);
+        }
+        fn stroke_rounded(
+            &mut self,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            r: f32,
+            rgba: [u8; 4],
+            width: f32,
+        ) {
+            self.inner.stroke_rounded(x, y, w, h, r, rgba, width);
+        }
+        fn text(&mut self, x: f32, y: f32, s: &str, size: f32, bold: bool, rgba: [u8; 4]) {
+            self.runs.push(TextRunRec {
+                x,
+                y,
+                s: s.to_string(),
+                size,
+                bold,
+            });
+            self.inner.text(x, y, s, size, bold, rgba);
+        }
+        fn text_width(&self, s: &str, size: f32, bold: bool) -> f32 {
+            self.inner.text_width(s, size, bold)
+        }
+        fn scale(&self) -> f32 {
+            self.inner.scale()
+        }
+        fn stroke_polyline(&mut self, pts: &[(f32, f32)], rgba: [u8; 4], width: f32) {
+            self.inner.stroke_polyline(pts, rgba, width);
+        }
+        fn fill_area_gradient(
+            &mut self,
+            pts: &[(f32, f32)],
+            bottom_y: f32,
+            top: [u8; 4],
+            bottom: [u8; 4],
+        ) {
+            self.inner.fill_area_gradient(pts, bottom_y, top, bottom);
+        }
+    }
+
+    /// 编译期布局表（与运行时同一份静态数据）。
+    fn compiled_card(id: &str, scale: f32) -> &'static crate::design::Card {
+        let t = crate::precomp::tier(scale);
+        match id {
+            "fragment" => &crate::precomp::FRAGMENT[t],
+            "sleep" => &crate::precomp::SLEEP[t],
+            "weather" => &crate::precomp::WEATHER[t],
+            "stock" => &crate::precomp::STOCK[t],
+            "lyrics" => &crate::precomp::LYRICS[t],
+            other => unreachable!("unknown skin id {other}"),
+        }
+    }
+
+    /// 最小 PNG 编码器（RGBA8、zlib stored 块，不压缩——验收产物够用）。
+    fn write_png(path: &std::path::Path, w: usize, h: usize, premul_bgra: &[u8]) {
+        // 预乘 BGRA → 直通 RGBA
+        let mut raw = Vec::with_capacity(h * (1 + w * 4));
+        for y in 0..h {
+            raw.push(0u8); // filter: none
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let a = premul_bgra[i + 3] as u32;
+                let (r, g, b) = if a == 0 {
+                    (0, 0, 0)
+                } else {
+                    (
+                        (premul_bgra[i + 2] as u32 * 255 / a).min(255),
+                        (premul_bgra[i + 1] as u32 * 255 / a).min(255),
+                        (premul_bgra[i] as u32 * 255 / a).min(255),
+                    )
+                };
+                raw.extend_from_slice(&[r as u8, g as u8, b as u8, a as u8]);
+            }
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+        ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png_chunk(&mut out, b"IHDR", &ihdr);
+        // zlib 头 + stored deflate 块 + adler32
+        let mut idat = vec![0x78u8, 0x01u8];
+        let mut pos = 0usize;
+        while pos < raw.len() {
+            let n = (raw.len() - pos).min(65535);
+            let last = pos + n >= raw.len();
+            idat.push(if last { 1 } else { 0 });
+            idat.extend_from_slice(&(n as u16).to_le_bytes());
+            idat.extend_from_slice(&(!(n as u16)).to_le_bytes());
+            idat.extend_from_slice(&raw[pos..pos + n]);
+            pos += n;
+        }
+        idat.extend_from_slice(&adler32(&raw).to_be_bytes());
+        png_chunk(&mut out, b"IDAT", &idat);
+        png_chunk(&mut out, b"IEND", &[]);
+        std::fs::write(path, &out).unwrap();
+    }
+
+    fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = Vec::with_capacity(4 + data.len());
+        body.extend_from_slice(kind);
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c: u32 = 0xFFFF_FFFF;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    fn adler32(data: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in data {
+            a = (a + x as u32) % 65521;
+            b = (b + a) % 65521;
+        }
+        (b << 16) | a
+    }
+
     /// 性能探针（默认忽略；`cargo test --release frame_cost_probe -- --ignored --nocapture`）。
     /// 拖动卡片时每帧会重绘全部 5 张卡，这里给出 CPU 后端的单帧预算。
     #[test]

@@ -253,7 +253,7 @@ mod tests {
         let chart = crate::precomp::STOCK[0].rects[R::CHART];
         assert_eq!(
             (chart.x, chart.y, chart.w, chart.h),
-            (12.0, 82.0, 226.0, 44.0)
+            (14.0, 86.0, 222.0, 40.0)
         );
     }
 }

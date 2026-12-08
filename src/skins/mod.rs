@@ -63,8 +63,8 @@ pub static SKINS: &[SkinSpec] = &[
     SkinSpec {
         id: "weather",
         title: "天气",
-        // WeatherDetailed.ini 同款尺寸（CardW=320 / CardH=372）
-        size: (320.0, 372.0),
+        // WeatherDetailed.ini 同款宽度；高度 384 = 372 + 上下 CARD_PAD 余量
+        size: (320.0, 384.0),
         default_pos: (1460, 70),
         title_click_w: 40.0,
         draw: weather::draw,
@@ -72,8 +72,8 @@ pub static SKINS: &[SkinSpec] = &[
     SkinSpec {
         id: "stock",
         title: "行情",
-        // Stock ini 同款尺寸（CardW=250 / CardH=165）
-        size: (250.0, 165.0),
+        // Stock ini 同款宽度；高度 174 = 165 + 上下 CARD_PAD 余量
+        size: (250.0, 174.0),
         default_pos: (1460, 470),
         title_click_w: 40.0,
         draw: stock::draw,

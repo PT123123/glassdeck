@@ -483,6 +483,22 @@ struct FeedInner {
 static FEED: Mutex<Option<FeedInner>> = Mutex::new(None);
 static DIRTY: AtomicBool = AtomicBool::new(false);
 
+/// 离屏渲染/布局验收（`dump_card_renders` 测试）注入样例数据用；
+/// 正常运行不调用（数据只由抓取线程写入）。
+pub(crate) fn inject_for_render(stock: Option<StockCard>, weather: Option<WeatherFull>) {
+    let mut g = FEED.lock().unwrap();
+    let inner = g.get_or_insert_with(|| FeedInner {
+        prefs: FeedPrefs::default(),
+        stock: None,
+        weather: None,
+        next_quote: Instant::now(),
+        next_series: Instant::now(),
+        next_weather: Instant::now(),
+    });
+    inner.stock = stock;
+    inner.weather = weather;
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

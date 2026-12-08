@@ -313,8 +313,12 @@ fn main() {
                 )
                 .unwrap();
             let rect = D2D_RECT_F {
-                left: 0.0,
-                top: 0.0,
+                // 文字画在 (pad,pad)：bx/by 的算式（min-pad）以「文字起点 = pad」
+                // 为前提。此前 rect 从 (0,0) 起画而算式仍减 pad，导致全部字形
+                // 的 bx/by 系统性偏移 (-8,+8)——运行时整卡文字画得偏左偏上
+                // 8px，贴边/压线（天气表头过分割线、降水时间标签压柱）。
+                left: pad as f32,
+                top: pad as f32,
                 right: cw as f32,
                 bottom: chh as f32,
             };
