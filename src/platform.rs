@@ -270,9 +270,11 @@ pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
     type SetWindowCompositionAttributeFn =
         unsafe extern "system" fn(HWND, *mut CompositionAttribData) -> i32;
     unsafe {
-        let user32 = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(
-            "user32\0".as_ptr() as *const u16,
-        );
+        // 必须传 UTF-16：`"user32".as_ptr()` 是 *const u8，直接强转 *const u16
+        // 会拼出乱码模块名，GetProcAddress 永远拿不到函数。
+        let user32_name: Vec<u16> = "user32\0".encode_utf16().collect();
+        let user32 =
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(user32_name.as_ptr());
         let proc = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
             user32,
             c"SetWindowCompositionAttribute".as_ptr() as *const u8,

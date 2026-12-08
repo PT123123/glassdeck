@@ -114,6 +114,32 @@ fn create_cards(
     cards
 }
 
+/// 建卡片；亚克力后端不可用（驱动/系统限制）时自动回退 layered 并落盘，
+/// 避免出现「选了亚克力 → 全部组件消失」。
+fn create_cards_with_fallback(
+    backdrop: &mut crate::Backdrop,
+    gpu: &mut Option<Gpu>,
+    atlas: &crate::glyph_atlas::GlyphAtlas,
+    store: &crate::persist::WidgetPosStore,
+) -> Vec<CardBox> {
+    let mut cards = create_cards(*backdrop, gpu.as_ref(), atlas, store);
+    if cards.is_empty() && *backdrop == crate::Backdrop::Acrylic {
+        eprintln!("app: acrylic backend failed, falling back to layered");
+        *backdrop = crate::Backdrop::Layered;
+        *gpu = Gpu::new();
+        platform::set_backdrop_acrylic(false);
+        if gpu.is_some() {
+            cards = create_cards(*backdrop, gpu.as_ref(), atlas, store);
+            if !cards.is_empty() {
+                let mut s = load_pos_store();
+                s.set_backdrop(*backdrop);
+                save_pos(&s);
+            }
+        }
+    }
+    cards
+}
+
 /// 引擎只做调度：皮肤自己决定画什么（`SkinSpec::draw`）。
 fn render_all(
     gpu: Option<&Gpu>,
@@ -174,7 +200,8 @@ pub fn run(cfg: &Config) {
     let mut z_mode = store.z_mode();
     platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
     platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
-    let mut cards: Vec<CardBox> = create_cards(backdrop, gpu.as_ref(), &atlas, &store);
+    let mut cards: Vec<CardBox> =
+        create_cards_with_fallback(&mut backdrop, &mut gpu, &atlas, &store);
     if cards.is_empty() {
         eprintln!("app: no card created");
         return;
@@ -252,7 +279,8 @@ pub fn run(cfg: &Config) {
                         platform::set_backdrop_acrylic(true);
                     }
                     let store = load_pos_store();
-                    let new_cards = create_cards(backdrop, gpu.as_ref(), &atlas, &store);
+                    let new_cards =
+                        create_cards_with_fallback(&mut backdrop, &mut gpu, &atlas, &store);
                     if !new_cards.is_empty() {
                         render_all(gpu.as_ref(), &atlas, &new_cards, &snapshot);
                         for card in &new_cards {
@@ -406,7 +434,7 @@ pub fn run(cfg: &Config) {
             if platform::card_window_count() != skins::SKINS.len() {
                 cards.clear(); // 销毁旧窗口（Drop：DestroyWindow + 释放目标）
                 let store = load_pos_store();
-                let new_cards = create_cards(backdrop, gpu.as_ref(), &atlas, &store);
+                let new_cards = create_cards_with_fallback(&mut backdrop, &mut gpu, &atlas, &store);
                 if !new_cards.is_empty() {
                     render_all(gpu.as_ref(), &atlas, &new_cards, &snapshot);
                     for card in &new_cards {
