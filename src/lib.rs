@@ -36,6 +36,7 @@ pub mod dcomp;
 pub mod feed;
 #[cfg(windows)]
 pub mod glyph_atlas;
+pub mod lyrics;
 #[cfg(windows)]
 pub mod platform;
 #[cfg(windows)]

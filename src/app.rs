@@ -134,6 +134,8 @@ pub fn run(cfg: &Config) {
 
     // 数据自抓线程（东财行情 + Open-Meteo 天气，Rainmeter 同款）。
     crate::feed::start();
+    // 歌词：只读 SmtcReader 写出的 state.txt/lyrics.tsv，不额外起进程。
+    crate::lyrics::start(cfg.data_dir.clone());
 
     // 新版本替代旧版本：先把旧版本组件进程（不同目录的 glassdeck.exe）
     // 优雅请退，再去拿单实例互斥体——旧实例握着互斥体时不先请走它，
@@ -331,6 +333,9 @@ pub fn run(cfg: &Config) {
 
         // ---- 数据自抓：feed 线程抓到新行情/天气 → 重绘；滚轮 → 切走势模式 ----
         let mut feed_dirty = crate::feed::take_dirty();
+        if crate::lyrics::take_dirty() {
+            feed_dirty = true;
+        }
         // 滚轮只对行情卡生效（Rainmeter：滚轮切分时/日K）。
         let wheel_on_stock = platform::take_wheel_events().iter().any(|(idx, _)| {
             crate::skins::SKINS

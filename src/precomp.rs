@@ -40,6 +40,7 @@ mod tests {
         assert_eq!(SLEEP.len(), SCALES.len());
         assert_eq!(WEATHER.len(), SCALES.len());
         assert_eq!(STOCK.len(), SCALES.len());
+        assert_eq!(LYRICS.len(), SCALES.len());
         // 今日碎片 56 格；文字槽位数量与设计稿一致。
         for t in FRAGMENT {
             assert_eq!(t.points.len(), 56);
@@ -61,6 +62,10 @@ mod tests {
         }
         for t in STOCK {
             assert_eq!(t.texts.len(), crate::design::slots::stock::N);
+        }
+        for t in LYRICS {
+            assert_eq!(t.texts.len(), crate::design::slots::lyrics::N);
+            assert_eq!(t.rects.len(), crate::design::rects::lyrics::N);
         }
     }
 }

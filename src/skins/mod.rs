@@ -12,9 +12,10 @@
 //!    里加数据源。
 //!
 //! 子模块清单：[`fragment`]（今日碎片）、[`sleep`]（昨晚睡眠）、
-//! [`stock`]（行情）、[`weather`]（天气）。
+//! [`stock`]（行情）、[`weather`]（天气）、[`lyrics`]（桌面歌词）。
 
 mod fragment;
+mod lyrics;
 mod sleep;
 mod stock;
 mod weather;
@@ -76,6 +77,15 @@ pub static SKINS: &[SkinSpec] = &[
         default_pos: (1460, 470),
         title_click_w: 40.0,
         draw: stock::draw,
+    },
+    SkinSpec {
+        id: "lyrics",
+        title: "桌面歌词",
+        // MusicLyrics.ini 同款尺寸（WinW=560 / WinH=150）
+        size: (560.0, 150.0),
+        default_pos: (1203, 610),
+        title_click_w: 120.0,
+        draw: lyrics::draw,
     },
 ];
 

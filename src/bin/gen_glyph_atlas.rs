@@ -54,8 +54,10 @@ const ICON_FAMILY: &str = "Segoe UI Symbol";
 /// 全部字号（96dpi 逻辑像素）。与皮肤里实际用到的字号一一对应：
 /// 8..12 = 常规小字；18 = 天气短语；24 = 行情现价；28 = 大温度；30 = 睡眠大数字；
 /// 15/34 = 天气图标（图标字体专用，仅常规字重）。
-const YAHEI_SIZES: [i32; 9] = [8, 9, 10, 11, 12, 18, 24, 28, 30];
-const ICON_SIZES: [i32; 2] = [15, 34];
+const YAHEI_SIZES: [i32; 11] = [8, 9, 10, 11, 12, 13, 15, 18, 24, 28, 30];
+/// 图标字号刻意避开雅黑字号（14/34）：`GlyphAtlas::font` 只按字号选字体，
+/// 同号不同字体会互相遮蔽（15 会同时命中雅黑歌词字号）。
+const ICON_SIZES: [i32; 2] = [14, 34];
 /// 构建期渲染倍率。1 = DirectWrite 原生 96dpi 字形（清晰度最高）。
 /// 本机全部显示器 96dpi，运行时 scale=1；若以后接入高 DPI 屏且发现放大发虚，
 /// 可把此值调大并让运行时按 scale 选图集，但当前不要下采样，否则小字发糊。
@@ -63,7 +65,8 @@ const SS: usize = 1;
 /// 图集宽度：512 足够放下所有小字号字形；大字号会换行（高度动态）。
 const ATLAS_W: usize = 512;
 /// 图集高度上限（写出时截断到实际用到的行数，格式支持 w/h 独立）。
-const ATLAS_H_MAX: usize = 1024;
+/// 歌词列用 GB2312 一级字库（3755 字），15px 字号约需 2000 行，故留 4096。
+const ATLAS_H_MAX: usize = 4096;
 /// 魔数 + 版本。v2 = DirectWrite 渲染 + f32 bearing（格式不变，仅重生成数据）。
 const MAGIC: &[u8; 4] = b"VHG1";
 const VERSION: u32 = 2;
@@ -93,9 +96,44 @@ fn charset() -> Vec<char> {
     v.extend("北京沪深广杭蓉宁苏津渝汉长郑岛连门波锡肥福昆尔滨莞佛南昌平合州深市".chars());
     // 默认行情列表的名称（上证指数 / 深证成指 / 创业板指 / 沪深300）
     v.extend("上证成创业板指A".chars());
+    // 歌词卡：中文标点（歌词是任意文本，汉字由 lyric_charset() 补）
+    v.extend("！？、；：“”‘’《》【】…—～".chars());
     v.sort_unstable();
     v.dedup();
     v
+}
+
+/// 歌词字体需要的常用汉字：GB2312 一级字库（0xB0A1..0xD7FE，3755 字）。
+/// 用 CP936 把区位码转成 Unicode，避免在源码里嵌几千字。
+fn lyric_charset() -> Vec<char> {
+    let mut v = Vec::with_capacity(3800);
+    unsafe {
+        for hi in 0xB0u8..=0xD7u8 {
+            for lo in 0xA1u8..=0xFEu8 {
+                let bytes = [hi, lo];
+                let mut w = [0u16; 1];
+                let n = windows::Win32::Globalization::MultiByteToWideChar(
+                    936,
+                    windows::Win32::Globalization::MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+                    &bytes,
+                    Some(&mut w),
+                );
+                if n == 1 {
+                    if let Some(c) = char::from_u32(w[0] as u32) {
+                        v.push(c);
+                    }
+                }
+            }
+        }
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// 哪些字号需要整份歌词字库：歌词卡实际用 9/10/11/13/15（含 15 bold）。
+fn needs_lyric_charset(size: i32, bold: bool) -> bool {
+    matches!((size, bold), (9 | 10 | 11 | 13 | 15, false) | (15, true))
 }
 
 /// 天气图标字形（Segoe UI Symbol 渲染；'…' 兜底与雅黑共享集合无冲突）。
@@ -139,20 +177,27 @@ unsafe fn dib_alpha(bits: *const u8, w: usize, h: usize, x: usize, y: usize) -> 
 fn main() {
     unsafe {
         let screen_dc = GetDC(None);
-        let charset = charset();
+        let base = charset();
         let icon_charset = icon_charset();
+        let lyric = lyric_charset();
         let locale: Vec<u16> = "zh-cn\0".encode_utf16().collect();
 
         // 字体清单：(family, size, bold, charset)。雅黑覆盖常规文案，
-        // 图标字体只渲染天气符号（regular）。
-        let mut specs: Vec<(&str, i32, bool, &Vec<char>)> = Vec::new();
+        // 歌词字号额外带 GB2312 一级字库；图标字体只渲染符号。
+        let mut specs: Vec<(&str, i32, bool, Vec<char>)> = Vec::new();
         for &size in &YAHEI_SIZES {
             for bold in [false, true] {
-                specs.push((FONT_FAMILY, size, bold, &charset));
+                let mut set = base.clone();
+                if needs_lyric_charset(size, bold) {
+                    set.extend_from_slice(&lyric);
+                }
+                set.sort_unstable();
+                set.dedup();
+                specs.push((FONT_FAMILY, size, bold, set));
             }
         }
         for &size in &ICON_SIZES {
-            specs.push((ICON_FAMILY, size, false, &icon_charset));
+            specs.push((ICON_FAMILY, size, false, icon_charset.clone()));
         }
 
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
@@ -371,7 +416,7 @@ fn main() {
                         pen_x = 1;
                         pen_y += row_h;
                     }
-                    if pen_y + gh > ATLAS_W {
+                    if pen_y + gh > ATLAS_H_MAX {
                         panic!("atlas overflow at size {size}, char {ch:?}");
                     }
                     for y in 0..gh {

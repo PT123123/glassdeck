@@ -21,11 +21,12 @@ use std::collections::HashMap;
 pub const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
 
 /// 卡片逻辑尺寸（必须与 `skins::SKINS` 注册表一致，有测试锁死）。
-pub const CARD_SIZES: [(&str, f32, f32); 4] = [
+pub const CARD_SIZES: [(&str, f32, f32); 5] = [
     ("fragment", 220.0, 212.0),
     ("sleep", 360.0, 280.0),
     ("weather", 320.0, 372.0),
     ("stock", 250.0, 165.0),
+    ("lyrics", 560.0, 150.0),
 ];
 
 // ================================================================ 运行时类型
@@ -254,6 +255,17 @@ pub mod slots {
         pub const AGE: usize = 6;
         pub const N: usize = 7;
     }
+
+    pub mod lyrics {
+        pub const TITLE: usize = 0;
+        pub const ARTIST: usize = 1;
+        pub const TIME: usize = 2;
+        /// 当前行 / 下一行 / 再下一行。
+        pub const LINE1: usize = 3;
+        pub const LINE2: usize = 4;
+        pub const LINE3: usize = 5;
+        pub const N: usize = 6;
+    }
 }
 
 #[allow(dead_code)] // build.rs 的编译单元只用到部分序号
@@ -280,6 +292,12 @@ pub mod rects {
     pub mod stock {
         pub const CHART: usize = 0;
         pub const N: usize = 1;
+    }
+
+    pub mod lyrics {
+        pub const COVER: usize = 0;
+        pub const PROGRESS: usize = 1;
+        pub const N: usize = 2;
     }
 }
 
@@ -501,6 +519,7 @@ pub fn cards(scale: f32, m: &dyn Metrics) -> Vec<BuiltCard> {
         sleep(scale, m),
         weather(scale, m),
         stock(scale, m),
+        lyrics(scale, m),
     ]
 }
 
@@ -652,7 +671,7 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     // 三日预报：只放 1 行模板（5 个文字 + 1 条量条轨道）。
     let y = 116.0;
     b.text(16.0, y, Align::Left, "12/08", 10.0, false, "12/08");
-    b.text(64.0, y - 2.0, Align::Left, "☀", 15.0, false, "☀");
+    b.text(64.0, y - 2.0, Align::Left, "☀", 14.0, false, "☀");
     b.text(
         94.0,
         y,
@@ -1000,8 +1019,8 @@ pub fn sysdash_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
 
 /// MusicLyrics 的布局蓝图：560×150，封面 + 歌名/歌手/时间 + 进度条 + 三行歌词。
 /// 歌词是长文本，槽位用定宽 + `max_chars` 截断（运行时零测量）。
-pub fn lyrics_plan(scale: f32, m: &dyn Metrics) -> BuiltCard {
-    let (w, h) = (560.0, 150.0);
+fn lyrics(scale: f32, m: &dyn Metrics) -> BuiltCard {
+    let (w, h) = (CARD_SIZES[4].1, CARD_SIZES[4].2);
     let mut b = Builder::new("lyrics", w, h, scale, m);
 
     b.rect(16.0, 13.0, 60.0, 60.0); // 封面
@@ -1280,7 +1299,7 @@ mod tests {
     fn future_plugin_plans_validate() {
         let m = metrics();
         for &scale in &SCALES {
-            for card in [sysdash_plan(scale, &m), lyrics_plan(scale, &m)] {
+            for card in [sysdash_plan(scale, &m), lyrics(scale, &m)] {
                 let errs = validate(&card);
                 assert!(errs.is_empty(), "{} @{scale}: {errs:#?}", card.id);
             }

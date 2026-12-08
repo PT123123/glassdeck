@@ -66,6 +66,11 @@ pub const STOCK_CARD_BORDER: [u8; 4] = [255, 255, 255, 110];
 /// layered 模式没有系统模糊，alpha 提到 ~110 保证文字可读）。
 pub const WX_CARD_BG: [u8; 4] = [12, 18, 28, 110];
 pub const WX_CARD_BORDER: [u8; 4] = [255, 255, 255, 70];
+/// 歌词卡：深色玻璃底 / 蓝色强调 / 当前行粉色。
+pub const LYRICS_CARD_BG: [u8; 4] = [14, 20, 34, 130];
+pub const LYRICS_CARD_BORDER: [u8; 4] = [255, 255, 255, 64];
+pub const LYRICS_ACCENT: [u8; 4] = [126, 203, 255, 255];
+pub const LYRICS_ACTIVE: [u8; 4] = [255, 168, 196, 255];
 
 // ================================================================ 字体
 
