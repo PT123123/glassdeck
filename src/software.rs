@@ -14,6 +14,17 @@
 use crate::canvas::Canvas;
 use crate::glyph_atlas::GlyphAtlas;
 
+/// 一帧内延后合成的文字（与 GPU 后端 `FrameD2D` 的语义一致：文字总在
+/// 全部图形之上，不受调用顺序影响）。
+struct TextRun {
+    x: f32,
+    y: f32,
+    s: String,
+    size: f32,
+    bold: bool,
+    rgba: [u8; 4],
+}
+
 /// 画在一段预乘 BGRA 内存上的画布。
 pub struct SoftwareCanvas<'a> {
     buf: &'a mut [u8],
@@ -22,6 +33,8 @@ pub struct SoftwareCanvas<'a> {
     atlas: &'a GlyphAtlas,
     /// 96dpi 逻辑 → 物理像素的缩放（窗口 DPI / 96）。
     scale: f32,
+    /// 文字先入队，`flush_text()` 时统一贴到图形之上。
+    texts: Vec<TextRun>,
 }
 
 impl<'a> SoftwareCanvas<'a> {
@@ -38,6 +51,25 @@ impl<'a> SoftwareCanvas<'a> {
             h,
             atlas,
             scale,
+            texts: Vec::new(),
+        }
+    }
+
+    /// 把入队文字合成到画布上（一帧绘制结束时调用一次）。
+    pub fn flush_text(&mut self) {
+        for t in std::mem::take(&mut self.texts) {
+            self.atlas.blit(
+                self.buf,
+                self.w,
+                self.h,
+                t.x,
+                t.y,
+                &t.s,
+                t.size,
+                t.bold,
+                t.rgba,
+                self.scale,
+            );
         }
     }
 
@@ -159,10 +191,15 @@ impl Canvas for SoftwareCanvas<'_> {
     }
 
     fn text(&mut self, x: f32, y: f32, s: &str, size: f32, bold: bool, rgba: [u8; 4]) {
-        // 直接 blit 预栅格化字形（与 GPU 版同一图集）
-        self.atlas.blit(
-            self.buf, self.w, self.h, x, y, s, size, bold, rgba, self.scale,
-        );
+        // 与 GPU 后端一致：先入队，帧末统一贴到图形之上。
+        self.texts.push(TextRun {
+            x,
+            y,
+            s: s.to_string(),
+            size,
+            bold,
+            rgba,
+        });
     }
 
     fn text_width(&self, s: &str, size: f32, bold: bool) -> f32 {
@@ -302,6 +339,20 @@ mod tests {
     }
 
     #[test]
+    fn text_is_deferred_until_flush() {
+        let atlas = GlyphAtlas::load().unwrap();
+        let mut buf = vec![0u8; 40 * 20 * 4];
+        {
+            let mut c = SoftwareCanvas::new(&mut buf, 40, 20, &atlas, 1.0);
+            c.text(0.0, 0.0, "AB", 11.0, false, [255, 255, 255, 255]);
+            // 入队阶段不落笔（保证文字总在图形之上）。
+            assert!(c.buf.iter().all(|&b| b == 0), "text drawn before flush");
+            c.flush_text();
+        }
+        assert!(buf.chunks(4).any(|p| p[3] > 0), "no glyph pixels after flush");
+    }
+
+    #[test]
     fn blend_premultiplied_source_over() {
         let mut buf = vec![0u8; 4];
         blend(&mut buf, 0, [255, 255, 255, 128], 1.0);
@@ -326,6 +377,7 @@ mod tests {
             for _ in 0..n {
                 c.clear();
                 (spec.draw)(&mut c, &snap, spec.size);
+                c.flush_text();
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
             println!("{:<10} {}x{}: {:.3} ms/frame", spec.id, w, h, ms);

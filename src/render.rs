@@ -468,6 +468,8 @@ impl Card {
                         scale,
                     );
                     draw(&mut canvas);
+                    // 与 GPU 后端一致：文字在全部图形之后合成。
+                    canvas.flush_text();
                 }
             }
 
