@@ -176,15 +176,17 @@ pub fn run(cfg: &Config) {
         eprintln!("app: glyph atlas load failed");
         return;
     };
-    let store = load_pos_store();
-    // 背景方式：用户在右键菜单里选过（widget_pos.json 落盘）就用用户的，
-    // 否则跟随宿主命令行。
-    let mut backdrop = store.backdrop().unwrap_or(cfg.backdrop);
-    let mut gpu: Option<Gpu> = match backdrop {
-        crate::Backdrop::Layered => Gpu::new(),
-        crate::Backdrop::Acrylic => None,
-    };
-    if backdrop == crate::Backdrop::Layered && gpu.is_none() {
+    let mut store = load_pos_store();
+    // 亚克力后端（DComp + DWM 背板）与「逐像素透明的独立卡片窗口」不兼容：
+    // 表现为全透明、内容丢失或闪烁。在换成 Windows.UI.Composition 之前，
+    // 先固定走稳定的 layered 玻璃路径，并把旧的 acrylic 偏好改回 layered。
+    if store.backdrop() != Some(crate::Backdrop::Layered) {
+        store.set_backdrop(crate::Backdrop::Layered);
+        save_pos(&store);
+    }
+    let mut backdrop = crate::Backdrop::Layered;
+    let mut gpu: Option<Gpu> = Gpu::new();
+    if gpu.is_none() {
         eprintln!("app: GPU init failed");
         return;
     }
@@ -259,36 +261,10 @@ pub fn run(cfg: &Config) {
                     place_cards(&mut anchor, z_mode);
                 }
                 crate::context_menu::MenuCmd::ToggleBackdrop => {
-                    // layered ↔ acrylic：两种模式的窗口扩展样式（WS_EX_LAYERED
-                    // vs WS_EX_NOREDIRECTIONBITMAP）与渲染后端都不同，无法原地
-                    // 切换，只能整进程重建卡片窗口（同维护循环的重建路径）。
-                    backdrop = backdrop.toggled();
-                    let mut store = load_pos_store();
-                    store.set_backdrop(backdrop);
-                    save_pos(&store);
-                    platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
-                    cards.clear(); // 销毁旧窗口（Drop：DestroyWindow + 释放 DComp 目标）
-                    gpu = match backdrop {
-                        crate::Backdrop::Layered => Gpu::new(),
-                        crate::Backdrop::Acrylic => None,
-                    };
-                    if backdrop == crate::Backdrop::Layered && gpu.is_none() {
-                        // GPU 初始化失败（驱动/远程会话）：回退亚克力并保留选择
-                        eprintln!("app: GPU re-init failed, staying acrylic");
-                        backdrop = crate::Backdrop::Acrylic;
-                        platform::set_backdrop_acrylic(true);
-                    }
-                    let store = load_pos_store();
-                    let new_cards =
-                        create_cards_with_fallback(&mut backdrop, &mut gpu, &atlas, &store);
-                    if !new_cards.is_empty() {
-                        render_all(gpu.as_ref(), &atlas, &new_cards, &snapshot);
-                        for card in &new_cards {
-                            platform::show_window(card.hwnd());
-                        }
-                        place_cards(&mut anchor, z_mode);
-                    }
-                    cards = new_cards;
+                    // 亚克力模式暂时下架：DComp + DWM 背板会让逐像素透明卡片
+                    // 全透明/闪烁。保留命令分支只做提示，等 Windows.UI.Composition
+                    // 版本实现后再恢复。
+                    eprintln!("app: acrylic backdrop is disabled until the composition rewrite");
                 }
                 crate::context_menu::MenuCmd::Refresh => {
                     last_stamp = None; // 强制下一轮重读

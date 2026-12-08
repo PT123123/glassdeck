@@ -1,6 +1,6 @@
 [package]
 name = "glassdeck"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 description = "GlassDeck - Win11 桌面组件框架：桌面层卡片窗口、GPU/亚克力渲染、皮肤系统"
 default-run = "glassdeck"
@@ -53,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_Globalization",
     "Win32_System_LibraryLoader",
     "Win32_UI_HiDpi",
+    "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

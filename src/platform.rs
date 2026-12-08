@@ -204,11 +204,9 @@ pub fn create_card_window(
     unsafe {
         let ex_style = match backdrop {
             super::Backdrop::Layered => WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            super::Backdrop::Acrylic => {
-                windows::Win32::UI::WindowsAndMessaging::WS_EX_NOREDIRECTIONBITMAP
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE
-            }
+            // 亚克力走 DWM 系统背板：保留重定向表面（NOREDIRECTIONBITMAP
+            // 会让系统背板/DComp 内容互相遮挡，表现为只剩外框）。
+            super::Backdrop::Acrylic => WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         };
         let module_hinstance = windows::Win32::Foundation::HINSTANCE(
             GetModuleHandleW(None)
@@ -270,6 +268,39 @@ pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
     type SetWindowCompositionAttributeFn =
         unsafe extern "system" fn(HWND, *mut CompositionAttribData) -> i32;
     unsafe {
+        // 优先用 Win11 22H2+ 的 DWM 系统背板：真模糊、由 DWM 管理，
+        // 比 accent 私有 API 稳定（accent + DComp 逐像素 alpha 会闪）。
+        use windows::Win32::Graphics::Dwm::{
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            DWM_SYSTEMBACKDROP_TYPE,
+        };
+        use windows::Win32::UI::Controls::MARGINS;
+        let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_TRANSIENTWINDOW;
+        let hr = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
+        if hr.is_ok() {
+            // 背板铺满整个客户区；内容仍由 DComp surface 提供逐像素 alpha。
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &DWMWCP_ROUND as *const _ as *const core::ffi::c_void,
+                4,
+            );
+            return;
+        }
+        eprintln!("platform: system backdrop unavailable, fallback to accent");
         // 必须传 UTF-16：`"user32".as_ptr()` 是 *const u8，直接强转 *const u16
         // 会拼出乱码模块名，GetProcAddress 永远拿不到函数。
         let user32_name: Vec<u16> = "user32\0".encode_utf16().collect();
@@ -308,9 +339,6 @@ pub fn enable_acrylic(hwnd: HWND, tint_rgba: [u8; 4]) {
             eprintln!("platform: accent acrylic not available");
         }
         // Win11 原生圆角（blur 跟随裁剪）
-        use windows::Win32::Graphics::Dwm::{
-            DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-        };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
