@@ -81,6 +81,19 @@ pub fn take_backdrop_dirty() -> bool {
 /// 1803+ 默认开），无焦点卡片也能收到 WM_MOUSEWHEEL。
 static WHEEL: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
 
+/// 跨显示器 DPI 变化待处理项：(皮肤索引, 建议物理尺寸 (w, h))。
+///
+/// `WM_DPICHANGED` 在 WndProc 里**只入队、不调用 DefWindowProc**：默认处理会
+/// 立刻把窗口改成建议尺寸，但卡片的 DIB/渲染目标仍是旧尺寸——跨屏瞬间卡片
+/// 内容被裁切，右下角还会残留旧尺寸的模糊底图框。引擎重建渲染目标后调用
+/// `UpdateLayeredWindow`（尺寸随新缓冲、位置保持当前拖动位置）一次性修正。
+static DPI_RESIZES: Mutex<Vec<(usize, (i32, i32))>> = Mutex::new(Vec::new());
+
+/// 取走待处理的跨屏 DPI 变化（引擎在消息泵之后调用）。
+pub fn take_dpi_resizes() -> Vec<(usize, (i32, i32))> {
+    std::mem::take(&mut DPI_RESIZES.lock().unwrap())
+}
+
 /// 取走本轮全部滚轮事件（皮肤索引, 滚动量）。
 pub fn take_wheel_events() -> Vec<(usize, i32)> {
     std::mem::take(&mut WHEEL.lock().unwrap())
@@ -743,6 +756,21 @@ unsafe extern "system" fn widget_wndproc(
                 q.push((idx as usize, (x, y)));
             }
             LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
+            // 跨屏 DPI 变化：只记录建议尺寸，交给引擎重建渲染目标后再呈现。
+            // 绝不能走 DefWindowProc：它会立即把窗口改成建议矩形，而卡片的
+            // DIB 仍是旧尺寸 → 内容裁切、右下角残留旧尺寸的模糊底图框。
+            let dpi = (wparam.0 & 0xFFFF) as u32;
+            if idx >= 0 && lparam.0 != 0 {
+                let rc = unsafe { &*(lparam.0 as *const RECT) };
+                let (w, h) = ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1));
+                DPI_RESIZES.lock().unwrap().push((idx as usize, (w, h)));
+                eprintln!("platform: dpi change idx={idx} -> {dpi} dpi, queue {w}x{h}");
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }

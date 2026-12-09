@@ -323,6 +323,30 @@ impl Card {
                 None => None,
             };
 
+            let (dib, mem_dc, old_bmp, dib_bits) = Self::create_layered_dib(screen_dc, w, h)?;
+
+            Some(Card {
+                index,
+                hwnd,
+                w,
+                h,
+                gpu: gpu_target,
+                dib,
+                mem_dc,
+                old_bmp,
+                dib_bits,
+                backdrop_cache: std::cell::RefCell::new(None),
+            })
+        }
+    }
+
+    /// 分层窗口用的 DIB + 内存 DC（`new` / `resize` 共用）。
+    unsafe fn create_layered_dib(
+        screen_dc: HDC,
+        w: i32,
+        h: i32,
+    ) -> Option<(HBITMAP, HDC, HGDIOBJ, *mut u8)> {
+        unsafe {
             let mem_dc = CreateCompatibleDC(Some(screen_dc));
             let bi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -337,32 +361,23 @@ impl Card {
                 ..Default::default()
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let dib = match CreateDIBSection(Some(mem_dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)
-            {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("render: DIB create failed: {e:?}");
-                    return None;
-                }
-            };
+            let dib =
+                match CreateDIBSection(Some(mem_dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("render: DIB create failed: {e:?}");
+                        let _ = DeleteDC(mem_dc);
+                        return None;
+                    }
+                };
             if bits.is_null() {
                 eprintln!("render: DIB bits null");
+                let _ = DeleteObject(HGDIOBJ(dib.0));
+                let _ = DeleteDC(mem_dc);
                 return None;
             }
             let old_bmp = SelectObject(mem_dc, HGDIOBJ(dib.0));
-
-            Some(Card {
-                index,
-                hwnd,
-                w,
-                h,
-                gpu: gpu_target,
-                dib,
-                mem_dc,
-                old_bmp,
-                dib_bits: bits as *mut u8,
-                backdrop_cache: std::cell::RefCell::new(None),
-            })
+            Some((dib, mem_dc, old_bmp, bits as *mut u8))
         }
     }
 
@@ -443,6 +458,53 @@ impl Card {
     /// 对应的皮肤注册表索引。
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// 当前渲染目标的物理像素尺寸。
+    pub fn size(&self) -> (i32, i32) {
+        (self.w, self.h)
+    }
+
+    /// 跨屏 DPI 变化：按新的物理尺寸重建 GPU 纹理与分层 DIB。
+    ///
+    /// 先建新资源、成功后才替换旧资源；任何一步失败都保持原缓冲（宁可
+    /// 暂时尺寸不符，也不把卡片内容弄丢）。调用方随后必须重绘一次，
+    /// `UpdateLayeredWindow` 会用新尺寸更新窗口并保持当前位置。
+    pub fn resize(&mut self, renderer: &Renderer, w: i32, h: i32) {
+        let (w, h) = (w.max(1), h.max(1));
+        if (self.w, self.h) == (w, h) {
+            return;
+        }
+        unsafe {
+            // GPU 纹理 / D2D 位图随尺寸重建；CPU 后端没有这一层。
+            let gpu_target = match renderer.gpu.as_ref() {
+                Some(gpu) => match Self::create_gpu_target(gpu, w, h) {
+                    Some(t) => Some(t),
+                    None => return,
+                },
+                None => None,
+            };
+            let Some((dib, mem_dc, old_bmp, dib_bits)) =
+                Self::create_layered_dib(renderer.screen_dc, w, h)
+            else {
+                return;
+            };
+
+            // 新资源就绪，释放旧的。
+            SelectObject(self.mem_dc, self.old_bmp);
+            let _ = DeleteObject(HGDIOBJ(self.dib.0));
+            let _ = DeleteDC(self.mem_dc);
+
+            self.gpu = gpu_target;
+            self.dib = dib;
+            self.mem_dc = mem_dc;
+            self.old_bmp = old_bmp;
+            self.dib_bits = dib_bits;
+            self.w = w;
+            self.h = h;
+            // 模糊底图按整卡尺寸缓存；尺寸/DPI 变了必须重新取景。
+            self.backdrop_cache.borrow_mut().take();
+        }
     }
 
     /// 渲染一帧并 UpdateLayeredWindow 呈现（预乘 alpha）。`draw` 收到

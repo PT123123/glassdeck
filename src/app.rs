@@ -176,6 +176,16 @@ pub fn run(cfg: &Config) {
         return;
     };
     eprintln!("app: render backend = {}", renderer.backend().name());
+    unsafe {
+        use windows::Win32::UI::HiDpi::{
+            GetAwarenessFromDpiAwarenessContext, GetDpiForSystem, GetThreadDpiAwarenessContext,
+        };
+        eprintln!(
+            "app: dpi awareness={:?} system_dpi={}",
+            GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()),
+            GetDpiForSystem()
+        );
+    }
     if !platform::register_class() {
         eprintln!("app: class register failed");
         return;
@@ -186,6 +196,13 @@ pub fn run(cfg: &Config) {
         return;
     };
     let (mut cards, mut modes) = create_cards(&renderer, &store, global_backdrop, &hidden_ids);
+    // 建窗期间若已经收到 WM_DPICHANGED（窗口落在混合缩放屏交界等），先把
+    // 渲染目标改到建议尺寸，再进入首次绘制——避免首帧还是旧尺寸的裁切图。
+    for (idx, (w, h)) in platform::take_dpi_resizes() {
+        if let Some(card) = cards.iter_mut().find(|c| c.index() == idx) {
+            card.resize(&renderer, w, h);
+        }
+    }
     crate::backdrop::set_enabled(any_acrylic(&modes));
     // 每卡层级（显式单卡偏好 > 全局缺省）；新建/恢复的卡也按此表定位。
     let default_z = store.z_mode();
@@ -202,21 +219,23 @@ pub fn run(cfg: &Config) {
     }
     platform::set_ready();
     let mut anchor = anchor0;
-    unsafe {
-        let h = cards[0].hwnd();
-        let mut rc = RECT::default();
-        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut rc);
-        eprintln!(
-            "app: win_dpi={} rect=({},{})-({},{}) backdrop={:?} cards={}",
-            platform::window_dpi(h),
-            rc.left,
-            rc.top,
-            rc.right,
-            rc.bottom,
-            global_backdrop,
-            modes.len()
-        );
+    for card in &cards {
+        unsafe {
+            let h = card.hwnd();
+            let mut rc = RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut rc);
+            eprintln!(
+                "app: card {} rect=({},{})-({},{}) dpi={}",
+                skins::SKINS[card.index()].id,
+                rc.left,
+                rc.top,
+                rc.right,
+                rc.bottom,
+                platform::window_dpi(h)
+            );
+        }
     }
+    eprintln!("app: backdrop={:?} cards={}", global_backdrop, modes.len());
 
     // 初次数据：读当前数据文件；读不到就渲染空态（宿主还没起过）
     let mut snapshot = crate::layout::load_snapshot(&cfg.state_path).unwrap_or_default();
@@ -245,6 +264,28 @@ pub fn run(cfg: &Config) {
         platform::pump_messages();
         if platform::quit_requested() {
             break;
+        }
+
+        // 跨屏 DPI 变化：先按新物理尺寸重建渲染目标，再用新尺寸重绘。
+        // 窗口位置保持不变（UpdateLayeredWindow 不传 pptDst）——拖动跨屏时
+        // 这正是鼠标当前所在位置，避免用系统建议矩形把卡片挪一下、下一次
+        // 鼠标移动又拉回来造成抖动。
+        for (idx, (w, h)) in platform::take_dpi_resizes() {
+            let Some(card) = cards.iter_mut().find(|c| c.index() == idx) else {
+                continue;
+            };
+            card.resize(&renderer, w, h);
+            let acrylic = modes.get(&idx).copied() == Some(Backdrop::Acrylic);
+            let spec = &skins::SKINS[idx];
+            eprintln!(
+                "app: dpi resize {} -> {}x{} (card {}x{})",
+                spec.id,
+                w,
+                h,
+                card.size().0,
+                card.size().1
+            );
+            renderer.present(card, acrylic, |f| (spec.draw)(f, &snapshot, spec.size));
         }
 
         // 右键菜单命令（菜单按被右键的卡片生成，这里执行业务）
