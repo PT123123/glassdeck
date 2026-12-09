@@ -9,7 +9,8 @@
 //! Progman 只是桌面窗口，`PrintWindow(PW_RENDERFULLCONTENT)` 能拿到完整
 //! 多屏壁纸（本机实测 6960×2169 全壁纸），且不含任何顶层窗口。
 //!
-//! 管线：PrintWindow → 每 8×8 块做盒式平均（缩小 + 模糊一步完成）→ 缓存。
+//! 管线：PrintWindow → 每 8×8 块做盒式平均（缩小）→ 小图空间两遍可分离盒式
+//! 模糊（≈ 高斯，物理 σ ≈ 22px）→ 缓存。
 //! 合成时按卡片的屏幕矩形做双线性放大，写入预乘 BGRA 内容的**下层**，
 //! 并把该区域的不透明度抬到 `GLASS_OPACITY`——否则背后桌面仍以原清晰度
 //! 透出，观感就是「全透明」而不是毛玻璃。
@@ -40,8 +41,15 @@ extern "system" {
     fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> i32;
 }
 
-/// 缩小倍数（既是降采样也是模糊半径，8 ≈ 亚克力的毛玻璃感）。
+/// 缩小倍数（降采样分辨率）：每个小图像素覆盖 SCALE×SCALE 物理像素。
+/// 降采样本身只贡献一个 8px 盒式的轻度柔化，真正的毛玻璃模糊见
+/// `BLUR_RADIUS` / `BLUR_PASSES`。
 const SCALE: usize = 8;
+/// 小图空间的盒式模糊半径（以 SCALE 为单位）。两遍可分离盒式 ≈ 高斯：
+/// 物理 σ ≈ SCALE × R / √3 × √2 ≈ 22px（原先只靠 8px 盒式，观感偏清晰）。
+const BLUR_RADIUS: usize = 3;
+/// 盒式模糊的遍数（两遍近似高斯；一遍是方盒状，边缘发硬）。
+const BLUR_PASSES: usize = 2;
 /// 壁纸缓存过期时间：桌面壁纸/分辨率变化最多滞后这么久。
 const STALE: Duration = Duration::from_secs(30);
 
@@ -349,6 +357,9 @@ fn downscale(src: &[u8], w: usize, h: usize, origin: (i32, i32)) -> Wallpaper {
             small[o + 3] = 255;
         }
     }
+    for _ in 0..BLUR_PASSES {
+        box_blur(&mut small, sw, sh, BLUR_RADIUS);
+    }
     Wallpaper {
         origin,
         small,
@@ -358,9 +369,90 @@ fn downscale(src: &[u8], w: usize, h: usize, origin: (i32, i32)) -> Wallpaper {
     }
 }
 
+/// 可分离盒式模糊（小图空间，边界 clamp）。每遍 = 水平 + 垂直两次一维卷积；
+/// 两遍近似高斯，模糊半径以「小图像素」为单位（1 小图像素 = SCALE 物理像素）。
+fn box_blur(buf: &mut [u8], sw: usize, sh: usize, r: usize) {
+    if r == 0 || sw == 0 || sh == 0 {
+        return;
+    }
+    let win = 2 * r + 1;
+    let win_u = win as u32;
+    let mut tmp = vec![0u8; buf.len()];
+    // 水平：buf → tmp
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut sum = [0u32; 3];
+            for dx in 0..win {
+                let sx = (x + dx).saturating_sub(r).min(sw - 1);
+                let i = (y * sw + sx) * 4;
+                sum[0] += buf[i] as u32;
+                sum[1] += buf[i + 1] as u32;
+                sum[2] += buf[i + 2] as u32;
+            }
+            let o = (y * sw + x) * 4;
+            tmp[o] = (sum[0] / win_u) as u8;
+            tmp[o + 1] = (sum[1] / win_u) as u8;
+            tmp[o + 2] = (sum[2] / win_u) as u8;
+            tmp[o + 3] = 255;
+        }
+    }
+    // 垂直：tmp → buf
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut sum = [0u32; 3];
+            for dy in 0..win {
+                let sy = (y + dy).saturating_sub(r).min(sh - 1);
+                let i = (sy * sw + x) * 4;
+                sum[0] += tmp[i] as u32;
+                sum[1] += tmp[i + 1] as u32;
+                sum[2] += tmp[i + 2] as u32;
+            }
+            let o = (y * sw + x) * 4;
+            buf[o] = (sum[0] / win_u) as u8;
+            buf[o + 1] = (sum[1] / win_u) as u8;
+            buf[o + 2] = (sum[2] / win_u) as u8;
+            buf[o + 3] = 255;
+        }
+    }
+}
+
 /// 供调试：卡片窗口的屏幕坐标（截图/合成共用）。
 pub fn window_screen_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
     let mut rc = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rc).ok()? };
     Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 盒式模糊应把脉冲均摊到半径窗口内，且总能量守恒（边界 clamp）。
+    #[test]
+    fn box_blur_spreads_impulse() {
+        let (sw, sh) = (9usize, 1usize);
+        let mut buf = vec![0u8; sw * sh * 4];
+        buf[4 * 4] = 255; // x=4 的 B 通道
+        box_blur(&mut buf, sw, sh, 2);
+        for x in 2..=6 {
+            assert_ne!(buf[x * 4], 0, "x={x} 未被模糊扩散");
+        }
+        assert_eq!(buf[0], 0, "窗口外不应扩散（clamp 不越界回绕）");
+        assert_eq!(buf[7 * 4], 0, "窗口外不应扩散");
+        let sum: u32 = (0..sw).map(|x| buf[x * 4] as u32).sum();
+        assert!((sum as i32 - 255).abs() <= 5, "能量不守恒: {sum}");
+    }
+
+    /// 两遍盒式后仍保持每行 alpha=255（截图缓冲的 alpha 约定）。
+    #[test]
+    fn box_blur_keeps_alpha_opaque() {
+        let (sw, sh) = (4usize, 3usize);
+        let mut buf = vec![0u8; sw * sh * 4];
+        for i in 0..sw * sh {
+            buf[i * 4 + 3] = 255;
+        }
+        box_blur(&mut buf, sw, sh, 3);
+        box_blur(&mut buf, sw, sh, 3);
+        assert!(buf.chunks(4).all(|p| p[3] == 255));
+    }
 }
