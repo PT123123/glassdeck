@@ -75,7 +75,6 @@ pub fn draw(f: &mut dyn Canvas, _snap: &WidgetSnapshot, _size: (f32, f32)) {
     draw_text(f, l.texts[S::TIME], &v.time_label(), theme::TEXT_DIM);
     draw_text(f, l.texts[S::LINE1], &v.line1, theme::LYRICS_ACTIVE);
     draw_text(f, l.texts[S::LINE2], &v.line2, theme::TEXT_BODY);
-    draw_text(f, l.texts[S::LINE3], &v.line3, theme::TEXT_DIM);
 }
 
 #[cfg(test)]
@@ -83,7 +82,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compiled_lyrics_uses_six_slots_and_two_rects() {
+    fn compiled_lyrics_uses_five_slots_and_two_rects() {
         let l = &crate::precomp::LYRICS[0];
         assert_eq!(l.texts.len(), S::N);
         assert_eq!(l.rects.len(), R::N);

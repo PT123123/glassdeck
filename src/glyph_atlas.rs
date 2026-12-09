@@ -331,14 +331,14 @@ mod tests {
     #[test]
     fn atlas_loads_and_covers_skin_text() {
         let a = GlyphAtlas::load().expect("atlas must parse");
-        // 雅黑 11 字号 × 2 字重 + Segoe UI Symbol 图标 14/34 常规 = 24
-        assert_eq!(a.fonts.len(), 24);
+        // 雅黑 14 字号 × 2 字重 + Segoe UI Symbol 图标 20/34 常规 = 30
+        assert_eq!(a.fonts.len(), 30);
         let text = "今日碎片昨晚睡眠近天起睡分—→0123456789h: -/ \
                     天气行情等待据…°体感湿度风今最高晴大朗云阴雾冻毛雨暴雷阵伴冰粒雪雹 \
                     上证成创业板指A市 \
                     行情盘前午休中已收刚钟前刷分时日开高低连接腾控股讯数贵茅台¥阿里巴巴平安银行美团苹果 \
                     未小来降水值峰预计无更间量向出日落日期概率入黄埔区开源大道东";
-        for &size in &[8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 15.0, 30.0] {
+        for &size in &[8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 18.0, 21.0, 24.0, 28.0, 30.0, 40.0] {
             for bold in [false, true] {
                 let f = a.font(size, bold).unwrap();
                 for ch in text.chars().filter(|c| !c.is_whitespace()) {
@@ -349,16 +349,16 @@ mod tests {
                 }
             }
         }
-        // 图标字形：只在图标字体（14/34 常规）里
+        // 图标字形：只在图标字体（20/34 常规）里
         let icons = "☀⛅☁≋☂❄⚡";
-        for &size in &[14.0, 34.0] {
+        for &size in &[20.0, 34.0] {
             let f = a.font(size, false).unwrap();
             for ch in icons.chars() {
                 assert!(f.has(ch), "missing icon {ch:?} at {size}");
             }
         }
-        // 新字号（18/24/28 只有两个字重都该存在）
-        for &size in &[18.0, 24.0, 28.0] {
+        // 新字号（18/21/24/28/40 两个权重都该存在）
+        for &size in &[18.0, 21.0, 24.0, 28.0, 40.0] {
             assert!(a.font(size, false).is_some(), "missing size {size}");
             assert!(a.font(size, true).is_some(), "missing bold size {size}");
         }

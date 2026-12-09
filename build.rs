@@ -86,6 +86,9 @@ fn generate_layout() {
             for e in design::validate(&card) {
                 errors.push(format!("scale {scale}: {e}"));
             }
+            for e in design::validate_readability(&card) {
+                errors.push(format!("scale {scale}: {e}"));
+            }
             per_card[i].push(card);
         }
     }

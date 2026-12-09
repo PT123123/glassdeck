@@ -37,10 +37,17 @@ pub const CARD_PAD: f32 = 14.0;
 pub const CARD_SIZES: [(&str, f32, f32); 5] = [
     ("fragment", 220.0, 212.0),
     ("sleep", 360.0, 280.0),
-    ("weather", 320.0, 384.0),
+    ("weather", 320.0, 340.0),
     ("stock", 250.0, 174.0),
     ("lyrics", 560.0, 150.0),
 ];
+
+/// 正文最小字号（96dpi 逻辑像素）。
+///
+/// 参考 Windows 桌面图标的文件名（约 12px）：组件里的任何文字都必须**大于**
+/// 它，否则在 100% 缩放的 27 寸屏上会明显看不清。build.rs 对五张生产卡片
+/// 强制校验；新增/调整文案时不能低于此值。
+pub const MIN_TEXT_SIZE: f32 = 13.0;
 
 // ================================================================ 运行时类型
 
@@ -368,23 +375,13 @@ pub mod slots {
         pub const TEMP: usize = 1;
         pub const FEELS: usize = 2;
         pub const PHRASE: usize = 3;
-        pub const H_DATE: usize = 4;
-        pub const H_WEATHER: usize = 5;
-        pub const H_HILO: usize = 6;
-        pub const H_POP: usize = 7;
         /// 三日预报：只存 1 行模板（日期/图标/短语/温度/概率），
         /// 运行时按列表行号重复。
-        pub const ROW0: usize = 8;
-        /// 信息格：湿度/雨量/风向/日出/日落/UV 共 6 对。
-        pub const INFO0: usize = 13;
-        pub const CHART_TITLE: usize = 25;
-        pub const PEAK: usize = 26;
-        /// 降水图 8 槽的概率标签。
-        pub const SLOT_PROB0: usize = 27;
-        /// 降水图 8 槽的时间标签。
-        pub const SLOT_TIME0: usize = 35;
-        pub const FOOTER: usize = 43;
-        pub const N: usize = 44;
+        pub const ROW0: usize = 4;
+        /// 信息格：湿度/雨量/风向/UV 共 4 对。
+        pub const INFO0: usize = 9;
+        pub const FOOTER: usize = 17;
+        pub const N: usize = 18;
     }
 
     pub mod stock {
@@ -402,26 +399,21 @@ pub mod slots {
         pub const TITLE: usize = 0;
         pub const ARTIST: usize = 1;
         pub const TIME: usize = 2;
-        /// 当前行 / 下一行 / 再下一行。
+        /// 当前行 / 下一行。
         pub const LINE1: usize = 3;
         pub const LINE2: usize = 4;
-        pub const LINE3: usize = 5;
-        pub const N: usize = 6;
+        pub const N: usize = 5;
     }
 }
 
 #[allow(dead_code)] // build.rs 的编译单元只用到部分序号
 pub mod rects {
     pub mod weather {
-        pub const CHART: usize = 0;
-        pub const SEP1: usize = 1;
-        pub const SEP2: usize = 2;
-        pub const SEP3: usize = 3;
+        pub const SEP1: usize = 0;
         /// 预报行的概率量条轨道（行模板，只有 1 条）。
-        pub const GAUGE0: usize = 4;
-        /// 8 个降水柱槽（x/宽固定，高度运行时按数据算）。
-        pub const BAR0: usize = 5;
-        pub const N: usize = 13;
+        pub const GAUGE0: usize = 1;
+        pub const SEP2: usize = 2;
+        pub const N: usize = 3;
     }
 
     pub mod sleep {
@@ -749,15 +741,15 @@ fn fragment(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let (w, h) = (CARD_SIZES[0].1, CARD_SIZES[0].2);
     let mut b = Builder::new("fragment", w, h, scale, m);
 
-    b.text(14.0, 14.0, Align::Left, "今日碎片", 11.0, true, "今日碎片");
-    b.text(206.0, 14.0, Align::Right, "23:59", 8.0, false, "23:59");
-    b.text(14.0, 31.0, Align::Left, "888 天", 8.0, false, "8888 天");
+    b.text(14.0, 14.0, Align::Left, "今日碎片", 13.0, true, "今日碎片");
+    b.text(206.0, 14.0, Align::Right, "23:59", 13.0, false, "23:59");
+    b.text(14.0, 36.0, Align::Left, "888 天", 13.0, false, "8888 天");
     b.text(
         14.0,
-        176.0,
+        178.0,
         Align::Left,
         "23:59起 23:59睡",
-        9.0,
+        13.0,
         false,
         "23:59起 23:59睡",
     );
@@ -768,7 +760,7 @@ fn fragment(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let grid_w = 7.0 * step + cell;
     let grid_h = 6.0 * step + cell;
     let x0 = b.px((w - grid_w) / 2.0);
-    let y0 = b.px(52.0);
+    let y0 = b.px(60.0);
     for col in 0..8 {
         for row in 0..7 {
             b.points
@@ -793,13 +785,13 @@ fn sleep(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let (w, h) = (CARD_SIZES[1].1, CARD_SIZES[1].2);
     let mut b = Builder::new("sleep", w, h, scale, m);
 
-    b.text(18.0, 14.0, Align::Left, "昨晚睡眠", 12.0, true, "昨晚睡眠");
+    b.text(18.0, 14.0, Align::Left, "昨晚睡眠", 13.0, true, "昨晚睡眠");
     b.text(
         342.0,
         14.0,
         Align::Right,
         "23:59 → 23:59",
-        9.0,
+        13.0,
         false,
         "23:59 → 23:59",
     );
@@ -809,25 +801,25 @@ fn sleep(scale: f32, m: &dyn Metrics) -> BuiltCard {
         88.0,
         Align::Right,
         "2026-12-08",
-        9.0,
+        13.0,
         false,
         "2026-12-08",
     );
-    b.text(18.0, 140.0, Align::Left, "23h59分", 10.0, true, "23h59分");
-    b.text(124.0, 140.0, Align::Left, "23h59分", 10.0, true, "23h59分");
-    b.text(230.0, 140.0, Align::Left, "23h59分", 10.0, true, "23h59分");
-    b.text(18.0, 168.0, Align::Left, "近 3 晚", 9.0, false, "近 3 晚");
+    b.text(18.0, 140.0, Align::Left, "23h59分", 13.0, true, "23h59分");
+    b.text(124.0, 140.0, Align::Left, "23h59分", 13.0, true, "23h59分");
+    b.text(230.0, 140.0, Align::Left, "23h59分", 13.0, true, "23h59分");
+    b.text(18.0, 168.0, Align::Left, "近 3 晚", 13.0, false, "近 3 晚");
 
     // 近 3 晚：只放 1 行模板，运行时按列表行号重复。
     let row_y = 192.0;
-    b.text(18.0, row_y, Align::Left, "12-08", 9.0, false, "12-08");
-    b.text(166.0, row_y, Align::Left, "23h59分", 10.0, true, "23h59分");
+    b.text(18.0, row_y, Align::Left, "12-08", 13.0, false, "12-08");
+    b.text(166.0, row_y, Align::Left, "23h59分", 13.0, true, "23h59分");
     b.text(
         342.0,
         row_y,
         Align::Right,
         "23:59 → 23:59",
-        8.0,
+        13.0,
         false,
         "23:59 → 23:59",
     );
@@ -860,136 +852,95 @@ fn weather(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let mut b = Builder::new("weather", w, h, scale, m);
 
     const RIGHT: f32 = 304.0;
-    let info_rows = [206.0f32, 223.0, 240.0];
-    let slot_cx = [34.0f32, 70.0, 106.0, 142.0, 178.0, 214.0, 250.0, 286.0];
+    const BODY: f32 = 14.0;
 
-    // ---- 顶部 ----
-    b.text(20.0, 14.0, Align::Left, "☀", 34.0, false, "☀");
-    b.text(304.0, 14.0, Align::Right, "-40.0°C", 28.0, true, "-40.0°C");
+    // ---- 顶部：大图标 / 大温度 / 体感 / 天气短语 ----
+    b.text(18.0, 14.0, Align::Left, "☀", 34.0, false, "☀");
+    b.text(304.0, 14.0, Align::Right, "-40.0°C", 40.0, true, "-40.0°C");
     b.text(
         RIGHT,
-        54.0,
+        69.0,
         Align::Right,
         "体感 -40.0°",
-        10.0,
+        14.0,
         false,
         "体感 -40.0°",
     );
     b.text(
         160.0,
-        70.0,
+        91.0,
         Align::Center,
         "强雷暴伴冰雹",
-        18.0,
+        21.0,
         true,
         "强雷暴伴冰雹",
     );
+    b.rect(16.0, 123.0, 288.0, 1.0); // SEP1
 
-    // ---- 三日预报 ----
-    b.text(16.0, 104.0, Align::Left, "日期", 9.0, false, "日期");
-    b.text(94.0, 104.0, Align::Left, "天气", 9.0, false, "天气");
-    b.text(262.0, 104.0, Align::Right, "高 / 低", 9.0, false, "高 / 低");
-    b.text(RIGHT, 104.0, Align::Right, "概率", 9.0, false, "概率");
-    // 三日预报：只放 1 行模板（5 个文字 + 1 条量条轨道）。
-    let y = 122.0;
-    b.text(16.0, y, Align::Left, "12/08", 10.0, false, "12/08");
-    b.text(64.0, y - 2.0, Align::Left, "☀", 14.0, false, "☀");
+    // ---- 三日预报：日期 / 图标 / 短语 / 高低温 / 概率 ----
+    // 不画表头（日期/天气/高低温/概率 本身就够直白），把空间让给字号。
+    let row_y = 135.0;
+    let pitch = 34.0;
+    b.text(16.0, row_y, Align::Left, "12/08", BODY, false, "12/08");
+    b.text(62.0, row_y + 1.0, Align::Left, "☀", 20.0, false, "☀");
     b.text(
         94.0,
-        y,
+        row_y,
         Align::Left,
         "强雷暴伴冰雹",
-        10.0,
+        BODY,
         false,
         "强雷暴伴冰雹",
     );
-    b.text(
-        184.0,
-        y + 1.0,
-        Align::Left,
-        "99.9/99.9",
-        9.0,
-        false,
-        "99.9/99.9",
-    );
-    b.text(RIGHT, y, Align::Right, "100%", 10.0, false, "100%");
+    b.text(188.0, row_y, Align::Left, "99.9/99.9", BODY, false, "99.9/99.9");
+    b.text(RIGHT, row_y, Align::Right, "100%", BODY, false, "100%");
     b.list(
         slots::weather::ROW0,
         5,
         rects::weather::GAUGE0,
         1,
-        26.0,
+        pitch,
         3,
         Rect {
             x: 0.0,
-            y: 118.0,
+            y: 129.0,
             w: 320.0,
-            h: 80.0,
+            h: 106.0,
             bg: false,
         },
     );
+    // 概率量条：32×4，紧跟在概率数字下方。
+    b.rect(272.0, row_y + 22.0, 32.0, 4.0);
+    b.rect(16.0, 239.0, 288.0, 1.0); // SEP2
 
-    // ---- 信息格：湿度/雨量/风向 | 日出/日落/UV ----
+    // ---- 信息格：湿度 / 风向 | 雨量 / UV（去掉日出日落，减少堆字）----
+    let info_rows = [251.0f32, 281.0];
     let left = [
         ("湿度", "100%", "湿度", "100%"),
-        ("雨量", "999.9 mm", "雨量", "999.9 mm"),
         ("风向", "西北风 999.9 km/h", "风向", "西北风 999.9 km/h"),
     ];
     for (i, (label, value, ls, vs)) in left.iter().enumerate() {
         let y = info_rows[i];
-        b.text(43.0, y, Align::Right, label, 10.0, false, ls);
-        b.text(47.0, y, Align::Left, value, 10.0, false, vs);
+        b.text(70.0, y, Align::Right, label, BODY, false, ls);
+        b.text(76.0, y, Align::Left, value, BODY, false, vs);
     }
-    let right = [("日出", "23:59"), ("日落", "23:59"), ("UV", "99.9")];
+    let right = [("雨量", "999.9 mm"), ("UV", "99.9")];
     for (i, (label, value)) in right.iter().enumerate() {
         let y = info_rows[i];
-        b.text(179.0, y, Align::Right, label, 10.0, false, label);
-        b.text(183.0, y, Align::Left, value, 10.0, false, value);
+        b.text(214.0, y, Align::Right, label, BODY, false, label);
+        b.text(220.0, y, Align::Left, value, BODY, false, value);
     }
 
-    // ---- 未来 2 小时降水 ----
-    b.text(
-        16.0,
-        268.0,
-        Align::Left,
-        "未来 2 小时降水",
-        10.0,
-        true,
-        "未来 2 小时降水",
-    );
-    b.text(
-        RIGHT,
-        269.0,
-        Align::Right,
-        "峰值 999.9 mm",
-        9.0,
-        false,
-        "峰值 999.9 mm",
-    );
-    for &cx in &slot_cx {
-        b.text(cx, 286.0, Align::Center, "100%", 8.0, false, "100%");
-        b.text(cx, 340.0, Align::Center, "23:59", 8.0, false, "23:59");
-        b.points.push((cx, 336.0));
-    }
+    // ---- 页脚：位置 · 更新时间 ----
     b.text(
         160.0,
-        356.0,
+        306.0,
         Align::Center,
         "广州 · 黄埔区 · 开源大道东 · 23:59 更新",
-        9.0,
+        13.0,
         false,
         "广州 · 黄埔区 · 开源大道东 · 23:59 更新",
     );
-
-    // ---- 固定矩形 ----
-    b.rect(16.0, 300.0, 288.0, 36.0); // CHART（y+h = 基线 336）
-    b.rect(16.0, 98.0, 288.0, 1.0); // SEP1
-    b.rect(16.0, 198.0, 288.0, 1.0); // SEP2
-    b.rect(16.0, 260.0, 288.0, 1.0); // SEP3
-    b.rect(272.0, 137.0, 32.0, 3.0);
-    for &cx in &slot_cx {
-        b.rect(cx - 9.0, 300.0, 18.0, 36.0);
-    }
 
     b.finish(slots::weather::N)
 }
@@ -1005,14 +956,14 @@ fn stock(scale: f32, m: &dyn Metrics) -> BuiltCard {
         14.0,
         Align::Left,
         "贵州茅台  600519",
-        11.0,
+        14.0,
         true,
         "贵州茅台  600519",
     );
-    b.text(236.0, 14.0, Align::Right, "已收盘", 9.0, false, "已收盘");
+    b.text(236.0, 14.0, Align::Right, "已收盘", 13.0, false, "已收盘");
     b.text(
         14.0,
-        32.0,
+        34.0,
         Align::Left,
         "HK$ 9999.99",
         24.0,
@@ -1021,34 +972,34 @@ fn stock(scale: f32, m: &dyn Metrics) -> BuiltCard {
     );
     b.text(
         14.0,
-        68.0,
+        67.0,
         Align::Left,
         "+99.99   +99.99%",
-        11.0,
+        14.0,
         true,
         "+99.99   +99.99%",
     );
     b.text(
         14.0,
-        130.0,
+        119.0,
         Align::Left,
         "开 9999.99   高 9999.99   低 9999.99",
-        9.0,
+        13.0,
         false,
         "开 9999.99   高 9999.99   低 9999.99",
     );
-    b.text(14.0, 146.0, Align::Left, "日K 120", 9.0, false, "日K 120");
+    b.text(14.0, 138.0, Align::Left, "日K 120", 13.0, false, "日K 120");
     b.text(
         236.0,
-        146.0,
+        138.0,
         Align::Right,
         "99分钟前刷新",
-        9.0,
+        13.0,
         false,
         "99分钟前刷新",
     );
 
-    b.rect(14.0, 86.0, 222.0, 40.0);
+    b.rect(14.0, 89.0, 222.0, 28.0);
 
     b.finish(slots::stock::N)
 }
@@ -1203,22 +1154,22 @@ fn lyrics(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let mut b = Builder::new("lyrics", w, h, scale, m);
 
     b.rect(16.0, 14.0, 60.0, 60.0); // 封面（进度条在文本列，不再横穿封面）
-    b.text_fixed(88.0, 14.0, 340.0, Align::Left, 13.0, false, "歌名", true);
-    b.text_fixed(88.0, 35.0, 340.0, Align::Left, 10.0, false, "歌手", true);
+    b.text_fixed(88.0, 14.0, 340.0, Align::Left, 15.0, true, "歌名", true);
+    b.text_fixed(88.0, 36.0, 340.0, Align::Left, 13.0, false, "歌手", true);
     b.text_fixed(
         436.0,
-        35.0,
+        36.0,
         108.0,
         Align::Right,
-        9.0,
+        13.0,
         false,
         "3:45 / 4:20",
         false,
     );
-    b.rect(88.0, 56.0, 456.0, 2.0); // 进度轨道（右对齐文本列，避开封面里的均衡器条）
+    b.rect(88.0, 58.0, 456.0, 2.0); // 进度轨道（右对齐文本列，避开封面里的均衡器条）
     b.text_fixed(
         16.0,
-        78.0,
+        76.0,
         528.0,
         Align::Center,
         15.0,
@@ -1231,23 +1182,13 @@ fn lyrics(scale: f32, m: &dyn Metrics) -> BuiltCard {
         100.0,
         528.0,
         Align::Center,
-        11.0,
+        13.0,
         false,
         "下一行歌词同样可能很长很长很长",
         true,
     );
-    b.text_fixed(
-        16.0,
-        118.0,
-        528.0,
-        Align::Center,
-        10.0,
-        false,
-        "再下一行歌词",
-        true,
-    );
 
-    b.finish(6)
+    b.finish(slots::lyrics::N)
 }
 
 // ================================================================ 构建期校验
@@ -1475,6 +1416,23 @@ pub fn validate(c: &BuiltCard) -> Vec<String> {
     errs
 }
 
+/// 可读性校验：生产卡片的任何文字字号不得低于 [`MIN_TEXT_SIZE`]。
+///
+/// 与几何 `validate` 分开：`sysdash_plan` 这类未上线的实验蓝图仍允许更密
+/// 的小字，只有真正渲染到桌面的五张卡必须通过。build.rs 对每张生产卡调用。
+pub fn validate_readability(c: &BuiltCard) -> Vec<String> {
+    let mut errs = Vec::new();
+    for (i, t) in c.texts.iter().enumerate() {
+        if t.size < MIN_TEXT_SIZE {
+            errs.push(format!(
+                "{}: text#{i} size {:.1}px < MIN_TEXT_SIZE {:.1}px",
+                c.id, t.size, MIN_TEXT_SIZE
+            ));
+        }
+    }
+    errs
+}
+
 pub(crate) fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     a.0 < b.0 + b.2 - 0.01
         && b.0 < a.0 + a.2 - 0.01
@@ -1529,7 +1487,7 @@ mod tests {
             for &idx in &[
                 slots::weather::TEMP,
                 slots::weather::FEELS,
-                slots::weather::H_POP,
+                slots::weather::ROW0 + 4,
             ] {
                 let t = &card.texts[idx];
                 assert_eq!(t.align, Align::Right);
@@ -1538,6 +1496,17 @@ mod tests {
                     "right edge drift: {}",
                     t.x + t.w
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn production_cards_meet_min_text_size() {
+        let m = metrics();
+        for &scale in &SCALES {
+            for card in cards(scale, &m) {
+                let errs = validate_readability(&card);
+                assert!(errs.is_empty(), "{errs:#?}");
             }
         }
     }

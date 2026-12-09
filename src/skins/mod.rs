@@ -63,8 +63,8 @@ pub static SKINS: &[SkinSpec] = &[
     SkinSpec {
         id: "weather",
         title: "天气",
-        // WeatherDetailed.ini 同款宽度；高度 384 = 372 + 上下 CARD_PAD 余量
-        size: (320.0, 384.0),
+        // 精简掉 2 小时降水表后重新排版；正文最小 13px，按 CARD_PAD 留足空间。
+        size: (320.0, 340.0),
         default_pos: (1460, 70),
         title_click_w: 40.0,
         draw: weather::draw,
