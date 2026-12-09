@@ -11,9 +11,11 @@
 //! 事件钩子只置位（platform 层），z 带重排在这里做；Win+D 过渡期合并补贴一次。
 //! 维护（2 秒一次）：重新锚定宿主、窗口丢失则重建。
 //!
-//! ## 层级模式（右键菜单切换）
+//! ## 层级模式（右键菜单**按卡**切换）
 //! - desktop（默认）：卡片紧贴桌面之上、普通窗口之下；
-//! - topmost：始终置顶（跳过桌面 z 带重排）。选择随 widget_pos.json 持久化。
+//! - topmost：始终置顶（跳过桌面 z 带重排）。
+//! 每张卡可各自选择（widget_pos.json 的 `card_z`，缺省跟随全局 `z_mode`）；
+//! 前台/Win+D 事件只把 desktop 卡片重贴回桌面带，topmost 卡片保持压顶。
 //!
 //! ## 数据监视
 //! 宿主写盘 → 本进程发现文件变化（mtime + 大小）→ 重绘。命令行 `--state`
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
 use crate::layout::WidgetSnapshot;
-use crate::persist::{load_pos_store, save_pos, WidgetPosStore};
+use crate::persist::{load_pos_store, save_pos, WidgetPosStore, ZMode};
 use crate::platform;
 use crate::render::{Card, Renderer};
 use crate::skins::{self};
@@ -35,13 +37,44 @@ use crate::Config;
 /// 每张**可见**卡片的有效背景模式（皮肤索引 → layered/acrylic）。
 type CardModes = HashMap<usize, Backdrop>;
 
+/// 每张**可见**卡片的有效层级（皮肤索引 → desktop/topmost）。
+type CardZModes = HashMap<usize, ZMode>;
+
 /// 某张卡的有效背景：显式单卡偏好 > 全局默认。
 fn card_mode(store: &WidgetPosStore, global: Backdrop, spec: &skins::SkinSpec) -> Backdrop {
     store.card_backdrop(spec.id).unwrap_or(global)
 }
 
+/// 某张卡的有效层级：显式单卡偏好 > 全局默认。
+fn card_z_mode(store: &WidgetPosStore, default_z: ZMode, spec: &skins::SkinSpec) -> ZMode {
+    store.card_z(spec.id).unwrap_or(default_z)
+}
+
 fn any_acrylic(modes: &CardModes) -> bool {
     modes.values().any(|m| *m == Backdrop::Acrylic)
+}
+
+/// 把卡片窗口句柄按层级分成两组。
+fn split_z(cards: &[Card], z_modes: &CardZModes) -> (Vec<isize>, Vec<isize>) {
+    let mut desktop = Vec::new();
+    let mut topmost = Vec::new();
+    for card in cards {
+        let h = card.hwnd().0 as isize;
+        if z_modes.get(&card.index()).copied() == Some(ZMode::Topmost) {
+            topmost.push(h);
+        } else {
+            desktop.push(h);
+        }
+    }
+    (desktop, topmost)
+}
+
+/// 按每卡层级应用 z 序：desktop 卡回桌面带，topmost 卡压顶。
+fn apply_z(cards: &[Card], z_modes: &CardZModes, anchor: isize) {
+    let (desktop, topmost) = split_z(cards, z_modes);
+    let all: Vec<isize> = cards.iter().map(|c| c.hwnd().0 as isize).collect();
+    platform::place_above_desktop(anchor, &desktop, &all);
+    platform::place_topmost(&topmost);
 }
 
 /// 建一张卡的窗口 + 渲染目标（维护重建/恢复已退出组件共用）。
@@ -152,10 +185,17 @@ pub fn run(cfg: &Config) {
         eprintln!("app: no desktop anchor (Progman) found");
         return;
     };
-    let mut z_mode = store.z_mode();
-    platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
     let (mut cards, mut modes) = create_cards(&renderer, &store, global_backdrop, &hidden_ids);
     crate::backdrop::set_enabled(any_acrylic(&modes));
+    // 每卡层级（显式单卡偏好 > 全局缺省）；新建/恢复的卡也按此表定位。
+    let default_z = store.z_mode();
+    let mut z_modes: CardZModes = cards
+        .iter()
+        .map(|c| {
+            let spec = &skins::SKINS[c.index()];
+            (c.index(), card_z_mode(&store, default_z, spec))
+        })
+        .collect();
     if cards.is_empty() {
         eprintln!("app: no card created");
         return;
@@ -184,8 +224,8 @@ pub fn run(cfg: &Config) {
     for card in &cards {
         platform::show_window(card.hwnd());
     }
-    // 按 z 模式定位：topmost 直接压顶；desktop 贴回桌面之上
-    place_cards(&mut anchor, z_mode);
+    // 按每卡层级定位：topmost 卡压顶，desktop 卡贴回桌面之上
+    apply_z(&cards, &z_modes, anchor);
 
     let mut last_stamp = state_stamp(&cfg.state_path);
     let mut last_today = snapshot.today();
@@ -205,13 +245,24 @@ pub fn run(cfg: &Config) {
         // 右键菜单命令（菜单按被右键的卡片生成，这里执行业务）
         for cmd in crate::context_menu::take_cmds() {
             match cmd {
-                crate::context_menu::MenuCmd::ToggleZMode => {
-                    z_mode = z_mode.toggled();
+                crate::context_menu::MenuCmd::ToggleCardZMode(idx) => {
+                    // 只切**这一张卡**的 置顶/桌面层级：偏好按皮肤 id 落盘，
+                    // 其余卡片不受影响；切完按当前层级表整体重排一次 z 序。
+                    let Some(spec) = skins::SKINS.get(idx) else {
+                        continue;
+                    };
+                    let next = match z_modes.get(&idx).copied().unwrap_or(default_z) {
+                        ZMode::Desktop => ZMode::Topmost,
+                        ZMode::Topmost => ZMode::Desktop,
+                    };
+                    z_modes.insert(idx, next);
                     let mut store = load_pos_store();
-                    store.set_z_mode(z_mode);
+                    store.set_card_z(spec.id, next);
                     save_pos(&store);
-                    platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
-                    place_cards(&mut anchor, z_mode);
+                    if let Some(new_anchor) = platform::find_desktop_anchor() {
+                        anchor = new_anchor;
+                    }
+                    apply_z(&cards, &z_modes, anchor);
                 }
                 crate::context_menu::MenuCmd::ToggleCardBackdrop(idx) => {
                     // 只切**这一张卡**的 layered/acrylic：偏好按皮肤 id 落盘，
@@ -261,6 +312,10 @@ pub fn run(cfg: &Config) {
                         }
                         if let Some(card) = create_card_at(&renderer, index, &store) {
                             modes.insert(index, card_mode(&store, global_backdrop, &skins::SKINS[index]));
+                            z_modes.insert(
+                                index,
+                                card_z_mode(&store, default_z, &skins::SKINS[index]),
+                            );
                             added.push(card);
                         }
                     }
@@ -271,7 +326,10 @@ pub fn run(cfg: &Config) {
                     }
                     cards.extend(added);
                     crate::backdrop::set_enabled(any_acrylic(&modes));
-                    place_cards(&mut anchor, z_mode);
+                    if let Some(new_anchor) = platform::find_desktop_anchor() {
+                        anchor = new_anchor;
+                    }
+                    apply_z(&cards, &z_modes, anchor);
                 }
                 crate::context_menu::MenuCmd::QuitCard(idx) => {
                     // 单独退出这一张：销毁窗口、偏好落盘，其余卡片继续。
@@ -286,6 +344,7 @@ pub fn run(cfg: &Config) {
                     store.set_card_hidden(spec.id, true);
                     save_pos(&store);
                     modes.remove(&idx);
+                    z_modes.remove(&idx);
                     crate::backdrop::set_enabled(any_acrylic(&modes));
                     if cards.is_empty() {
                         return; // 最后一张卡也退出了 = 整个组件进程退出
@@ -297,25 +356,25 @@ pub fn run(cfg: &Config) {
             }
         }
 
-        // 有窗口开始最小化（Win+D 的早期信号）：立即重贴一次（desktop 模式），
-        // 并和前台事件合并安排一次 300ms 后补贴。
-        if platform::take_min_event() && z_mode == crate::persist::ZMode::Desktop {
+        // 有窗口开始最小化（Win+D 的早期信号）：立即把桌面带卡片重贴一次，
+        // 并和前台事件合并安排一次 300ms 后补贴。topmost 卡不参与。
+        if platform::take_min_event() {
             if let Some(new_anchor) = platform::find_desktop_anchor() {
                 anchor = new_anchor;
             }
-            platform::place_above_desktop(anchor);
+            apply_z(&cards, &z_modes, anchor);
             deferred_reband_at = Some(Instant::now() + Duration::from_millis(300));
             shell_transition_until = Some(Instant::now() + Duration::from_millis(900));
         }
 
         // 前台变化（切窗 / Win+D / 激活桌面）：与 Rainmeter 同模型——
-        // 不做 owner 绑定，而是在这里立刻把卡片重新贴回「紧贴桌面之上、
-        // 位于所有普通窗口之下」的 z 带。一次 SetWindowPos，无轮询。
-        if platform::take_fg_event() && z_mode == crate::persist::ZMode::Desktop {
+        // 不做 owner 绑定，而是在这里立刻把 desktop 卡片重新贴回「紧贴桌面
+        // 之上、位于所有普通窗口之下」的 z 带。一次 SetWindowPos，无轮询。
+        if platform::take_fg_event() {
             if let Some(new_anchor) = platform::find_desktop_anchor() {
                 anchor = new_anchor;
             }
-            platform::place_above_desktop(anchor);
+            apply_z(&cards, &z_modes, anchor);
             // Win+D 有两个方向：显示桌面（前台变桌面）和恢复窗口（前台变回
             // 普通应用）。两个方向 shell 都可能在我们重贴之后再把卡片抬一次，
             // 所以统一补一次 300ms 重贴。
@@ -328,23 +387,19 @@ pub fn run(cfg: &Config) {
                 platform::clear_shell_transition();
                 // Win+D 还原动画末尾，系统可能再把卡片抬回顶层。
                 // 过渡结束时补一次真正的 z 带归位（只此一次，非高频，不会闪）。
-                if z_mode == crate::persist::ZMode::Desktop {
-                    if let Some(new_anchor) = platform::find_desktop_anchor() {
-                        anchor = new_anchor;
-                    }
-                    platform::place_above_desktop(anchor);
+                if let Some(new_anchor) = platform::find_desktop_anchor() {
+                    anchor = new_anchor;
                 }
+                apply_z(&cards, &z_modes, anchor);
             }
         }
         if let Some(at) = deferred_reband_at {
             if Instant::now() >= at {
                 deferred_reband_at = None;
-                if z_mode == crate::persist::ZMode::Desktop {
-                    if let Some(new_anchor) = platform::find_desktop_anchor() {
-                        anchor = new_anchor;
-                    }
-                    platform::place_above_desktop(anchor);
+                if let Some(new_anchor) = platform::find_desktop_anchor() {
+                    anchor = new_anchor;
                 }
+                apply_z(&cards, &z_modes, anchor);
             }
         }
 
@@ -447,10 +502,21 @@ pub fn run(cfg: &Config) {
                     for card in &new_cards {
                         platform::show_window(card.hwnd());
                     }
-                    place_cards(&mut anchor, z_mode);
+                    cards = new_cards;
+                    modes = new_modes;
+                    z_modes = cards
+                        .iter()
+                        .map(|c| {
+                            let spec = &skins::SKINS[c.index()];
+                            (c.index(), card_z_mode(&store, default_z, spec))
+                        })
+                        .collect();
+                    apply_z(&cards, &z_modes, anchor);
+                } else {
+                    cards = new_cards;
+                    modes = new_modes;
+                    z_modes.clear();
                 }
-                cards = new_cards;
-                modes = new_modes;
             }
         }
 
@@ -466,13 +532,6 @@ pub fn run(cfg: &Config) {
 }
 
 /// 按 z 模式放置卡片。topmost：压到最顶；desktop：贴回桌面锚点之上。
-fn place_cards(anchor: &mut isize, z_mode: crate::persist::ZMode) {
-    match z_mode {
-        crate::persist::ZMode::Topmost => platform::place_topmost(),
-        crate::persist::ZMode::Desktop => platform::place_above_desktop(*anchor),
-    }
-}
-
 /// explorer.exe 打开数据文件所在目录（右键菜单）。
 fn open_data_dir(state_path: &std::path::Path) {
     use windows::core::PCWSTR;

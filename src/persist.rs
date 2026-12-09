@@ -36,6 +36,10 @@ pub struct WidgetPosStore {
     /// 每张卡片可以各自不同。
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub card_backdrop: std::collections::HashMap<String, String>,
+    /// **每张卡**的层级偏好（皮肤 id → "desktop"/"topmost"）。
+    /// 缺省条目 = 跟随全局 `z_mode`；右键菜单里的置顶开关按卡切换。
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub card_z: std::collections::HashMap<String, String>,
     /// 用户单独退出的组件（皮肤 id）。启动时不再建窗；
     /// 任一存活卡片的右键菜单提供「恢复已关闭的组件」。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -98,6 +102,20 @@ impl WidgetPosStore {
         if hidden {
             self.card_hidden.push(id.to_string());
         }
+    }
+
+    /// 某张卡片的层级偏好；None = 跟随全局 `z_mode`。
+    pub fn card_z(&self, id: &str) -> Option<ZMode> {
+        match self.card_z.get(id).map(|s| s.as_str()) {
+            Some("desktop") => Some(ZMode::Desktop),
+            Some("topmost") => Some(ZMode::Topmost),
+            _ => None,
+        }
+    }
+
+    /// 写入某张卡片的层级偏好（右键菜单单卡置顶开关）。
+    pub fn set_card_z(&mut self, id: &str, m: ZMode) {
+        self.card_z.insert(id.to_string(), m.key().to_string());
     }
 }
 
@@ -182,6 +200,10 @@ pub fn normalize_store(
     store.card_backdrop.retain(|id, mode| {
         skins::SKINS.iter().any(|s| s.id == id)
             && matches!(mode.as_str(), "layered" | "acrylic")
+    });
+    store.card_z.retain(|id, mode| {
+        skins::SKINS.iter().any(|s| s.id == id)
+            && matches!(mode.as_str(), "desktop" | "topmost")
     });
     for spec in skins::SKINS {
         let keep = store
@@ -343,6 +365,30 @@ mod tests {
             junk.card_backdrop("weather"),
             Some(super::super::Backdrop::Layered)
         );
+    }
+
+    #[test]
+    fn card_z_per_card_roundtrip_and_validation() {
+        // 缺省跟随全局；显式单卡偏好可各自不同并持久化。
+        let s = store_from(r#"{"v":5,"positions":{},"z_mode":"desktop"}"#);
+        let n = normalize_store(s, |_, _| true);
+        assert_eq!(n.card_z("weather"), None);
+        let mut n2 = n.clone();
+        n2.set_card_z("weather", ZMode::Topmost);
+        n2.set_card_z("stock", ZMode::Desktop);
+        let json = serde_json::to_string(&n2).unwrap();
+        let back = normalize_store(serde_json::from_str(&json).unwrap(), |_, _| true);
+        assert_eq!(back.card_z("weather"), Some(ZMode::Topmost));
+        assert_eq!(back.card_z("stock"), Some(ZMode::Desktop));
+        assert_eq!(back.z_mode(), ZMode::Desktop); // 全局缺省不受影响
+        // 未知 id / 非法值在归一化时清掉
+        let mut junk = n2.clone();
+        junk.card_z.insert("nope".into(), "topmost".into());
+        junk.card_z.insert("sleep".into(), "floating".into());
+        let junk = normalize_store(junk, |_, _| true);
+        assert_eq!(junk.card_z("nope"), None);
+        assert_eq!(junk.card_z("sleep"), None);
+        assert_eq!(junk.card_z("weather"), Some(ZMode::Topmost));
     }
 
     #[test]

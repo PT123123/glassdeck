@@ -65,9 +65,7 @@ static SHELL_TRANSITION: AtomicBool = AtomicBool::new(false);
 
 /// 拖动/移动后待落盘的位置：(皮肤索引, 物理屏幕坐标)。
 /// 平台层不关心具体是哪块皮肤——引擎按 `SKINS[index].id` 写入持久化。
-static MOVED: Mutex<Vec<(usize, (i32, i32))>> = Mutex::new(Vec::new());
-
-/// 悬停在卡片上的滚轮滚动量（正值 = 上滚）。引擎取出后交给皮肤语义
+static MOVED: Mutex<Vec<(usize, (i32, i32))>> = Mutex::new(Vec::new());/// 悬停在卡片上的滚轮滚动量（正值 = 上滚）。引擎取出后交给皮肤语义
 /// （行情卡：切 分时↔日K）。Windows「滚动非活动窗口」开启时（Win10
 /// 1803+ 默认开），无焦点卡片也能收到 WM_MOUSEWHEEL。
 static WHEEL: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
@@ -281,17 +279,8 @@ pub fn take_moved() -> Vec<(usize, (i32, i32))> {
     std::mem::take(&mut MOVED.lock().unwrap())
 }
 
-/// 当前层级模式（引擎在 WndProc 之外维护；菜单勾选态直接读存档，
-/// 见 `context_menu::popup`）。
-static ZMODE_TOPMOST: AtomicBool = AtomicBool::new(false);
-
-pub fn set_zmode_topmost(on: bool) {
-    ZMODE_TOPMOST.store(on, Ordering::Relaxed);
-}
-
-pub fn zmode_topmost() -> bool {
-    ZMODE_TOPMOST.load(Ordering::Relaxed)
-}
+// 层级模式不再在平台层留镜像：每卡层级偏好由引擎维护、菜单勾选态读存档
+// （见 `context_menu::popup` 与 `app` 的 z_modes 表）。
 
 /// 新版本替代旧版本的优雅退役握手（ vigorhub/src/instance.rs 同款思路）：
 ///
@@ -807,30 +796,34 @@ pub fn card_window_count() -> usize {
     find_card_hwnds().len()
 }
 
-/// 把卡片放到「桌面正上方」：先确保桌面锚点是顶层窗口里最底的那个，
-/// 再把每张卡片插到「锚点之上紧邻的普通窗口」下面。
+/// 把**指定**卡片放到「桌面正上方」（每卡层级：topmost 卡片不参与）。
+///
+/// `desktop` 是要回到桌面带的卡片句柄；`all_cards` 是全部卡片句柄
+/// （含 topmost 卡片）——找边界时要跳过它们，否则可能把边界判成一张
+/// topmost 卡：把桌面卡插到 topmost 卡后面会连它一起变成置顶。
 ///
 /// 旧实现只做 `SetWindowPos(host, card)`（把锚点挪到卡片下面），
 /// 隐含假设卡片本来就在普通窗口之下。Win+D 连按两次时，系统还原窗口
 /// 会把无 owner、又拒绝最小化的卡片留在最上层；此时只挪锚点完全不改变
 /// 卡片相对普通窗口的 z 序，表现为组件盖在恢复后的最大化窗口上。
-pub fn place_above_desktop(host: isize) {
+pub fn place_above_desktop(host: isize, desktop: &[isize], all_cards: &[isize]) {
     use windows::Win32::Foundation::HWND as WHwnd;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV, HWND_BOTTOM};
-    if host == 0 {
+    if host == 0 || desktop.is_empty() {
         return;
     }
     let host = WHwnd(host as *mut core::ffi::c_void);
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    let cards: Vec<WHwnd> = find_card_hwnds()
-        .into_iter()
-        .map(|h| WHwnd(h as *mut core::ffi::c_void as *mut _))
+    let cards: Vec<WHwnd> = desktop
+        .iter()
+        .map(|&h| WHwnd(h as *mut core::ffi::c_void))
         .collect();
-    if cards.is_empty() {
-        return;
-    }
+    let all: Vec<WHwnd> = all_cards
+        .iter()
+        .map(|&h| WHwnd(h as *mut core::ffi::c_void))
+        .collect();
     unsafe {
-        // ① 先把所有卡片沉到 HWND_BOTTOM「清场」。
+        // ① 先把所有桌面带卡片沉到 HWND_BOTTOM「清场」。
         // 这一步是上次修复遗漏的关键：如果卡片已经被 Win+D 系统抬到最上层，
         // 只在循环外取一次边界就重排，卡片自己可能正是那个边界，
         // 结果怎么挪都还在普通窗口上面。全部沉底后 z 序才是干净的。
@@ -839,11 +832,12 @@ pub fn place_above_desktop(host: isize) {
         }
         let _ = SetWindowPos(host, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
 
-        // ② 锚点之上紧邻的窗口 = z 序最底层的普通窗口。
+        // ② 锚点之上紧邻的窗口 = z 序最底层的普通窗口（跳过全部卡片窗口，
+        //    包括 topmost 卡，理由见函数注释）。
         // 方向必须是 GW_HWNDPREV（Z 序中在 host 之上的那个）；
         // 上次误用 GW_HWNDNEXT 拿到的是锚点下面/壁纸层，卡片因此没被压下去。
         let mut boundary = GetWindow(host, GW_HWNDPREV).unwrap_or_default();
-        while !boundary.is_invalid() && cards.contains(&boundary) {
+        while !boundary.is_invalid() && all.contains(&boundary) {
             boundary = GetWindow(boundary, GW_HWNDPREV).unwrap_or_default();
         }
 
@@ -862,12 +856,12 @@ pub fn place_above_desktop(host: isize) {
     }
 }
 
-/// 置顶模式：把所有卡片压到 HWND_TOPMOST（右键菜单切换后调用）。
-pub fn place_topmost() {
+/// 把**指定**卡片压到 HWND_TOPMOST（每卡层级：只作用于 topmost 卡片）。
+pub fn place_topmost(cards: &[isize]) {
     use windows::Win32::Foundation::HWND as WHwnd;
     use windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST;
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    for h in find_card_hwnds() {
+    for &h in cards {
         unsafe {
             let _ = SetWindowPos(
                 WHwnd(h as *mut core::ffi::c_void),

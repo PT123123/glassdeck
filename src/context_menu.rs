@@ -26,8 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// 菜单命令（引擎执行）。携带皮肤索引的命令按卡定位。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuCmd {
-    /// 切换 置顶/跟随桌面（全局）。
-    ToggleZMode,
+    /// 切换**这张卡**的 置顶/跟随桌面（皮肤索引）。
+    ToggleCardZMode(usize),
     /// 切换**这张卡**的 layered/acrylic 背景（皮肤索引）。
     ToggleCardBackdrop(usize),
     /// 立即重新读数据文件并重绘。
@@ -85,7 +85,9 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
         .or(store.backdrop())
         .unwrap_or(crate::Backdrop::Acrylic)
         == crate::Backdrop::Acrylic;
-    let z_topmost = store.z_mode() == crate::persist::ZMode::Topmost;
+    // 每卡层级：显式单卡偏好 > 全局缺省。
+    let z_topmost = store.card_z(spec.id).unwrap_or(store.z_mode())
+        == crate::persist::ZMode::Topmost;
     let has_hidden = !store.card_hidden.is_empty();
 
     let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
@@ -93,8 +95,7 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
         wide("取消置顶（跟随桌面）")
     } else {
         wide("置顶显示")
-    };
-    let backdrop_label = wide("亚克力模糊背景（此组件）");
+    };    let backdrop_label = wide("亚克力模糊背景（此组件）");
     let refresh_label = wide("刷新数据");
     let restore_label = wide("恢复已关闭的组件");
     let open_label = wide("打开数据目录");
@@ -212,7 +213,7 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
 
         if picked > 0 {
             let cmd = match picked {
-                ID_TOGGLE_PIN => MenuCmd::ToggleZMode,
+                ID_TOGGLE_PIN => MenuCmd::ToggleCardZMode(card_index),
                 ID_TOGGLE_CARD_BACKDROP => MenuCmd::ToggleCardBackdrop(card_index),
                 ID_REFRESH => MenuCmd::Refresh,
                 ID_REFRESH_STOCK => MenuCmd::RefreshStock,
