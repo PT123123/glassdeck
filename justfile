@@ -15,11 +15,12 @@ build:
 
 # 运行组件进程（手动调试用；正常链路由 vigorhub 拉起并传参）。
 # --state 指向宿主数据文件；--data 缺省即 state 所在目录。
+# --host 用相对路径（glassdeck 与 vigorhub 同级检出），避免把本机用户名写进仓库。
 run:
     cargo build
     cargo run --bin glassdeck -- \
         --state "$LOCALAPPDATA/vigorhub/state.json" \
-        --host "C:/Users/user/Desktop/vigorhub/target/release/vigorhub.exe"
+        --host "../vigorhub/target/release/vigorhub.exe"
 
 # 先重建字形图集（改了 skins 的文案/字体后需要），再发布构建。
 # gen_glyph_atlas 的产物 assets/glyph_atlas.bin 已随仓库提交，日常不必重跑。
