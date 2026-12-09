@@ -281,7 +281,8 @@ pub fn take_moved() -> Vec<(usize, (i32, i32))> {
     std::mem::take(&mut MOVED.lock().unwrap())
 }
 
-/// 当前层级模式（右键菜单勾选态显示用）。引擎启动/切换时设置。
+/// 当前层级模式（引擎在 WndProc 之外维护；菜单勾选态直接读存档，
+/// 见 `context_menu::popup`）。
 static ZMODE_TOPMOST: AtomicBool = AtomicBool::new(false);
 
 pub fn set_zmode_topmost(on: bool) {
@@ -290,17 +291,6 @@ pub fn set_zmode_topmost(on: bool) {
 
 pub fn zmode_topmost() -> bool {
     ZMODE_TOPMOST.load(Ordering::Relaxed)
-}
-
-/// 当前背景是否亚克力（右键菜单勾选态显示用）。引擎启动/切换时设置。
-static BACKDROP_ACRYLIC: AtomicBool = AtomicBool::new(false);
-
-pub fn set_backdrop_acrylic(on: bool) {
-    BACKDROP_ACRYLIC.store(on, Ordering::Relaxed);
-}
-
-pub fn backdrop_acrylic() -> bool {
-    BACKDROP_ACRYLIC.load(Ordering::Relaxed)
 }
 
 /// 新版本替代旧版本的优雅退役握手（ vigorhub/src/instance.rs 同款思路）：
@@ -681,11 +671,12 @@ unsafe extern "system" fn widget_wndproc(
         }
         WM_RBUTTONUP | WM_CONTEXTMENU => {
             // 右键菜单：弹出即阻塞（内部泵消息），选中项进 context_menu 队列，
-            // 引擎主循环执行。统一用光标的屏幕坐标（WM_CONTEXTMENU 的
-            // lparam 可能是 -1 = 键盘菜单键触发）。
+            // 引擎主循环执行。菜单内容按被右键的那张卡片生成（idx = 皮肤索引）。
+            // 统一用光标的屏幕坐标（WM_CONTEXTMENU 的 lparam 可能是 -1 =
+            // 键盘菜单键触发）。
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            super::context_menu::popup(hwnd, pt.x, pt.y, zmode_topmost(), backdrop_acrylic());
+            super::context_menu::popup(hwnd, pt.x, pt.y, idx.max(0) as usize);
             LRESULT(0)
         }
         // 拦截非用户驱动的外部移动：① Win+D / 桌面动画期间一律拦

@@ -267,9 +267,10 @@ impl Renderer {
         Card::new(self.gpu.as_ref(), self.screen_dc, index, hwnd, w, h)
     }
 
-    /// 渲染并呈现一帧。
-    pub fn present(&self, card: &Card, draw: impl FnOnce(&mut dyn Canvas)) {
-        card.present(self, draw);
+    /// 渲染并呈现一帧。`acrylic` 是**这张卡**的背景模式（每卡可独立配置）：
+    /// true = 壁纸真模糊底图，false = 纯深色玻璃（layered）。
+    pub fn present(&self, card: &Card, acrylic: bool, draw: impl FnOnce(&mut dyn Canvas)) {
+        card.present(self, acrylic, draw);
     }
 }
 
@@ -440,7 +441,8 @@ impl Card {
 
     /// 渲染一帧并 UpdateLayeredWindow 呈现（预乘 alpha）。`draw` 收到
     /// [`Canvas`] 契约；走 GPU 还是 CPU 由 [`Renderer`] 决定，皮肤无感知。
-    pub fn present(&self, renderer: &Renderer, draw: impl FnOnce(&mut dyn Canvas)) {
+    /// `acrylic` 决定本卡是否垫模糊壁纸底图。
+    pub fn present(&self, renderer: &Renderer, acrylic: bool, draw: impl FnOnce(&mut dyn Canvas)) {
         unsafe {
             // 绘制坐标按「96dpi 逻辑」设计；按本卡窗口的真实 DPI 映射到
             // 物理像素（同一 D2D 上下文服务多张卡，各自可能不同缩放）。
@@ -452,14 +454,18 @@ impl Card {
             );
             match (renderer.gpu.as_ref(), self.gpu.as_ref()) {
                 (Some(gpu), Some(target)) => {
-                    Self::present_gpu(self, gpu, target, &renderer.atlas, pixels, dpi, draw);
+                    Self::present_gpu(
+                        self, gpu, target, &renderer.atlas, pixels, dpi, acrylic, draw,
+                    );
                 }
                 _ => {
                     // CPU 后端：清空 → 亚克力底图垫底 → 图形/文字直接合成。
                     // source-over 可结合，先垫底与 D2D 路径「先画内容、再垫
                     // 底图」的结果一致。
                     pixels.fill(0);
-                    self.composite_backdrop(pixels, scale);
+                    if acrylic {
+                        self.composite_backdrop(pixels, scale);
+                    }
                     let mut canvas = SoftwareCanvas::new(
                         pixels,
                         self.w as usize,
@@ -485,6 +491,7 @@ impl Card {
     }
 
     /// GPU 路径：D2D 画图形 → 读回 DIB → 垫底图 → CPU 合成字形。
+    #[allow(clippy::too_many_arguments)]
     unsafe fn present_gpu(
         card: &Card,
         gpu: &Gpu,
@@ -492,6 +499,7 @@ impl Card {
         atlas: &GlyphAtlas,
         pixels: &mut [u8],
         dpi: f32,
+        acrylic: bool,
         draw: impl FnOnce(&mut dyn Canvas),
     ) {
         let scale = dpi / 96.0;
@@ -536,8 +544,10 @@ impl Card {
 
         // 亚克力底图：在卡片的圆角形状内铺一层高不透明度的模糊壁纸，
         // 桌面细节被盖住，只留下「背景被模糊」的观感；D2D 图形已在 DIB 里，
-        // 文字随后叠在最上层。
-        card.composite_backdrop(pixels, scale);
+        // 文字随后叠在最上层。layered 卡片（每卡开关）跳过这一步。
+        if acrylic {
+            card.composite_backdrop(pixels, scale);
+        }
         for t in texts.into_inner() {
             atlas.blit(
                 pixels,
@@ -554,7 +564,8 @@ impl Card {
         }
     }
 
-    /// 亚克力底图（模糊壁纸）垫进圆角卡片形状内。
+    /// 亚克力底图（模糊壁纸）垫进圆角卡片形状内。调用方已按本卡模式判定，
+    /// 这里直接合成。
     fn composite_backdrop(&self, pixels: &mut [u8], scale: f32) {
         if let Some((sx, sy, _, _)) = crate::backdrop::window_screen_rect(self.hwnd) {
             crate::backdrop::composite_under(
@@ -563,6 +574,7 @@ impl Card {
                 self.h as usize,
                 (sx, sy),
                 crate::theme::CARD_RADIUS * scale,
+                true,
             );
         }
     }

@@ -19,59 +19,90 @@
 //! 宿主写盘 → 本进程发现文件变化（mtime + 大小）→ 重绘。命令行 `--state`
 //! 指定数据文件路径；框架不链接宿主代码，数据契约是纯 JSON（`layout` 模块）。
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::RECT;
 
 use crate::layout::WidgetSnapshot;
-use crate::persist::{load_pos_store, save_pos};
+use crate::persist::{load_pos_store, save_pos, WidgetPosStore};
 use crate::platform;
 use crate::render::{Card, Renderer};
 use crate::skins::{self};
+use crate::Backdrop;
 use crate::Config;
 
-/// 为全部皮肤建卡片窗口 + 渲染目标。
-fn create_cards(renderer: &Renderer, store: &crate::persist::WidgetPosStore) -> Vec<Card> {
-    let mut cards: Vec<Card> = Vec::new();
-    for (index, spec) in skins::SKINS.iter().enumerate() {
-        let pos = store
-            .positions
-            .get(spec.id)
-            .copied()
-            .unwrap_or(spec.default_pos);
-        // 尺寸/位置按皮肤定义（96dpi 逻辑）；窗口必须用物理像素创建——
-        // 按目标点所在显示器的真实 DPI 换算。位置本身已是物理屏幕坐标
-        // （v5 持久化语义）。
-        let s = platform::scale_at(pos.0, pos.1);
-        let (w_log, h_log) = spec.size;
-        let (w, h) = ((w_log * s).round() as i32, (h_log * s).round() as i32);
-        let Some(hwnd) = platform::create_card_window(index, spec.title, pos, w, h) else {
-            eprintln!("app: card {index} ({}) window create failed", spec.id);
-            continue;
-        };
-        match renderer.create_card(index, hwnd, w, h) {
-            Some(c) => cards.push(c),
-            None => {
-                eprintln!("app: card {index} ({}) render target failed", spec.id);
-                // 回收窗口，避免失败残留的顶层窗口干扰存活计数/维护重建。
-                platform::destroy_window(hwnd);
-            }
+/// 每张**可见**卡片的有效背景模式（皮肤索引 → layered/acrylic）。
+type CardModes = HashMap<usize, Backdrop>;
+
+/// 某张卡的有效背景：显式单卡偏好 > 全局默认。
+fn card_mode(store: &WidgetPosStore, global: Backdrop, spec: &skins::SkinSpec) -> Backdrop {
+    store.card_backdrop(spec.id).unwrap_or(global)
+}
+
+fn any_acrylic(modes: &CardModes) -> bool {
+    modes.values().any(|m| *m == Backdrop::Acrylic)
+}
+
+/// 建一张卡的窗口 + 渲染目标（维护重建/恢复已退出组件共用）。
+fn create_card_at(renderer: &Renderer, index: usize, store: &WidgetPosStore) -> Option<Card> {
+    let spec = &skins::SKINS[index];
+    let pos = store
+        .positions
+        .get(spec.id)
+        .copied()
+        .unwrap_or(spec.default_pos);
+    // 尺寸/位置按皮肤定义（96dpi 逻辑）；窗口必须用物理像素创建——
+    // 按目标点所在显示器的真实 DPI 换算。位置本身已是物理屏幕坐标
+    // （v5 持久化语义）。
+    let s = platform::scale_at(pos.0, pos.1);
+    let (w_log, h_log) = spec.size;
+    let (w, h) = ((w_log * s).round() as i32, (h_log * s).round() as i32);
+    let hwnd = platform::create_card_window(index, spec.title, pos, w, h)?;
+    match renderer.create_card(index, hwnd, w, h) {
+        Some(c) => Some(c),
+        None => {
+            eprintln!("app: card {index} ({}) render target failed", spec.id);
+            // 回收窗口，避免失败残留的顶层窗口干扰存活计数/维护重建。
+            platform::destroy_window(hwnd);
+            None
         }
     }
-    cards
+}
+
+/// 为全部可见皮肤建卡片窗口 + 渲染目标（`hidden` 中的皮肤跳过）。
+fn create_cards(
+    renderer: &Renderer,
+    store: &WidgetPosStore,
+    global: Backdrop,
+    hidden: &[String],
+) -> (Vec<Card>, CardModes) {
+    let mut cards: Vec<Card> = Vec::new();
+    let mut modes: CardModes = HashMap::new();
+    for (index, spec) in skins::SKINS.iter().enumerate() {
+        if hidden.iter().any(|h| h == spec.id) {
+            continue; // 用户单独退出的组件：不建窗
+        }
+        if let Some(card) = create_card_at(renderer, index, store) {
+            modes.insert(index, card_mode(store, global, spec));
+            cards.push(card);
+        }
+    }
+    (cards, modes)
 }
 
 /// 引擎只做调度：皮肤自己决定画什么（`SkinSpec::draw`）。
-fn render_all(renderer: &Renderer, cards: &[Card], snapshot: &WidgetSnapshot) {
+fn render_all(renderer: &Renderer, cards: &[Card], snapshot: &WidgetSnapshot, modes: &CardModes) {
     for card in cards {
-        render_card(renderer, card, snapshot);
+        let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
+        render_card(renderer, card, snapshot, acrylic);
     }
 }
 
 /// 只重绘一张卡（拖动时亚克力取景变化用）。
-fn render_card(renderer: &Renderer, card: &Card, snapshot: &WidgetSnapshot) {
+fn render_card(renderer: &Renderer, card: &Card, snapshot: &WidgetSnapshot, acrylic: bool) {
     let spec = &skins::SKINS[card.index()];
-    renderer.present(card, |f| (spec.draw)(f, snapshot, spec.size));
+    renderer.present(card, acrylic, |f| (spec.draw)(f, snapshot, spec.size));
 }
 
 // ================================================================ 独立进程入口
@@ -93,16 +124,18 @@ pub fn run(cfg: &Config) {
         return;
     }
 
-    // 壁纸模糊底图：先抓一次，之后由维护循环定期刷新。
-    crate::backdrop::refresh(true);
+    // 壁纸模糊底图：本进程有任意一张亚克力卡片时才抓（每卡开关）。
     let store = load_pos_store();
     // 背景合成方式：右键菜单的选择（已落盘）> 命令行 --backdrop。
-    // 环境变量 GLASSDECK_BACKDROP 可强制覆盖（真机验证用，不落盘）。
-    let mut backdrop = match std::env::var("GLASSDECK_BACKDROP").ok().as_deref() {
-        Some("acrylic") => crate::Backdrop::Acrylic,
-        Some("layered") => crate::Backdrop::Layered,
+    // 环境变量 GLASSDECK_BACKDROP 可强制覆盖全局缺省（真机验证用，不落盘）；
+    // 每张卡还可在右键菜单里单独覆盖（store.card_backdrop）。
+    let global_backdrop = match std::env::var("GLASSDECK_BACKDROP").ok().as_deref() {
+        Some("acrylic") => Backdrop::Acrylic,
+        Some("layered") => Backdrop::Layered,
         _ => store.backdrop().unwrap_or(cfg.backdrop),
     };
+    // 用户单独退出的组件（启动时不建窗）。
+    let mut hidden_ids: Vec<String> = store.card_hidden.clone();
     // 渲染后端：集显默认 CPU 软件光栅（不创建 D3D 设备、不加载显卡驱动），
     // 独显默认 GPU；GLASSDECK_RENDER=gpu|software 可强制覆盖。
     let Some(renderer) = Renderer::new() else {
@@ -110,7 +143,6 @@ pub fn run(cfg: &Config) {
         return;
     };
     eprintln!("app: render backend = {}", renderer.backend().name());
-    crate::backdrop::set_enabled(backdrop == crate::Backdrop::Acrylic);
     if !platform::register_class() {
         eprintln!("app: class register failed");
         return;
@@ -122,8 +154,8 @@ pub fn run(cfg: &Config) {
     };
     let mut z_mode = store.z_mode();
     platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
-    platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
-    let mut cards: Vec<Card> = create_cards(&renderer, &store);
+    let (mut cards, mut modes) = create_cards(&renderer, &store, global_backdrop, &hidden_ids);
+    crate::backdrop::set_enabled(any_acrylic(&modes));
     if cards.is_empty() {
         eprintln!("app: no card created");
         return;
@@ -135,19 +167,20 @@ pub fn run(cfg: &Config) {
         let mut rc = RECT::default();
         let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut rc);
         eprintln!(
-            "app: win_dpi={} rect=({},{})-({},{}) backdrop={:?}",
+            "app: win_dpi={} rect=({},{})-({},{}) backdrop={:?} cards={}",
             platform::window_dpi(h),
             rc.left,
             rc.top,
             rc.right,
             rc.bottom,
-            backdrop
+            global_backdrop,
+            modes.len()
         );
     }
 
     // 初次数据：读当前数据文件；读不到就渲染空态（宿主还没起过）
     let mut snapshot = crate::layout::load_snapshot(&cfg.state_path).unwrap_or_default();
-    render_all(&renderer, &cards, &snapshot);
+    render_all(&renderer, &cards, &snapshot, &modes);
     for card in &cards {
         platform::show_window(card.hwnd());
     }
@@ -169,7 +202,7 @@ pub fn run(cfg: &Config) {
             break;
         }
 
-        // 右键菜单命令（菜单在 WndProc 里弹出，这里执行业务）
+        // 右键菜单命令（菜单按被右键的卡片生成，这里执行业务）
         for cmd in crate::context_menu::take_cmds() {
             match cmd {
                 crate::context_menu::MenuCmd::ToggleZMode => {
@@ -180,28 +213,83 @@ pub fn run(cfg: &Config) {
                     platform::set_zmode_topmost(z_mode == crate::persist::ZMode::Topmost);
                     place_cards(&mut anchor, z_mode);
                 }
-                crate::context_menu::MenuCmd::ToggleBackdrop => {
-                    // layered（纯深色玻璃）↔ acrylic（壁纸真模糊）：只是开关
-                    // 底图合成并重绘，不需要重建窗口。
-                    backdrop = backdrop.toggled();
+                crate::context_menu::MenuCmd::ToggleCardBackdrop(idx) => {
+                    // 只切**这一张卡**的 layered/acrylic：偏好按皮肤 id 落盘，
+                    // 其余卡片不受影响。壁纸缓存按「是否还有亚克力卡」启停。
+                    let Some(spec) = skins::SKINS.get(idx) else {
+                        continue;
+                    };
+                    let next = match modes.get(&idx).copied().unwrap_or(global_backdrop) {
+                        Backdrop::Layered => Backdrop::Acrylic,
+                        Backdrop::Acrylic => Backdrop::Layered,
+                    };
+                    modes.insert(idx, next);
                     let mut store = load_pos_store();
-                    store.set_backdrop(backdrop);
+                    store.set_card_backdrop(spec.id, next);
                     save_pos(&store);
-                    platform::set_backdrop_acrylic(backdrop == crate::Backdrop::Acrylic);
-                    crate::backdrop::set_enabled(backdrop == crate::Backdrop::Acrylic);
-                    render_all(&renderer, &cards, &snapshot);
+                    crate::backdrop::set_enabled(any_acrylic(&modes));
+                    render_all(&renderer, &cards, &snapshot, &modes);
                 }
                 crate::context_menu::MenuCmd::Refresh => {
                     last_stamp = None; // 强制下一轮重读
                 }
-                crate::context_menu::MenuCmd::RefreshFeed => {
-                    crate::feed::refresh_all();
+                crate::context_menu::MenuCmd::RefreshStock => {
+                    crate::feed::refresh_stock();
+                }
+                crate::context_menu::MenuCmd::RefreshWeather => {
+                    crate::feed::refresh_weather();
                 }
                 crate::context_menu::MenuCmd::PickStock(secid, name) => {
                     crate::feed::set_stock(secid, name);
                 }
+                crate::context_menu::MenuCmd::PickCity(name) => {
+                    crate::feed::set_city(name);
+                }
                 crate::context_menu::MenuCmd::OpenDataDir => {
                     open_data_dir(&cfg.state_path);
+                }
+                crate::context_menu::MenuCmd::RestoreCards => {
+                    // 恢复全部被单独退出的组件：清偏好 → 建缺失窗口。
+                    let mut store = load_pos_store();
+                    store.card_hidden.clear();
+                    save_pos(&store);
+                    hidden_ids.clear();
+                    let mut added: Vec<Card> = Vec::new();
+                    for index in 0..skins::SKINS.len() {
+                        if cards.iter().any(|c| c.index() == index) {
+                            continue;
+                        }
+                        if let Some(card) = create_card_at(&renderer, index, &store) {
+                            modes.insert(index, card_mode(&store, global_backdrop, &skins::SKINS[index]));
+                            added.push(card);
+                        }
+                    }
+                    for card in &added {
+                        let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
+                        render_card(&renderer, card, &snapshot, acrylic);
+                        platform::show_window(card.hwnd());
+                    }
+                    cards.extend(added);
+                    crate::backdrop::set_enabled(any_acrylic(&modes));
+                    place_cards(&mut anchor, z_mode);
+                }
+                crate::context_menu::MenuCmd::QuitCard(idx) => {
+                    // 单独退出这一张：销毁窗口、偏好落盘，其余卡片继续。
+                    if let Some(pos) = cards.iter().position(|c| c.index() == idx) {
+                        drop(cards.remove(pos)); // Drop：DestroyWindow + 释放目标
+                    }
+                    let Some(spec) = skins::SKINS.get(idx) else {
+                        continue;
+                    };
+                    hidden_ids.push(spec.id.to_string());
+                    let mut store = load_pos_store();
+                    store.set_card_hidden(spec.id, true);
+                    save_pos(&store);
+                    modes.remove(&idx);
+                    crate::backdrop::set_enabled(any_acrylic(&modes));
+                    if cards.is_empty() {
+                        return; // 最后一张卡也退出了 = 整个组件进程退出
+                    }
                 }
                 crate::context_menu::MenuCmd::Quit => {
                     return;
@@ -276,7 +364,7 @@ pub fn run(cfg: &Config) {
             feed_dirty = true;
         }
         if feed_dirty && !cards.is_empty() {
-            render_all(&renderer, &cards, &snapshot);
+            render_all(&renderer, &cards, &snapshot, &modes);
         }
 
         // ---- 数据监视：宿主每次落盘（同步/设置变更）这里就会重绘 ----
@@ -286,7 +374,7 @@ pub fn run(cfg: &Config) {
                 if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
                     snapshot = snap;
                     if !cards.is_empty() {
-                        render_all(&renderer, &cards, &snapshot);
+                        render_all(&renderer, &cards, &snapshot, &modes);
                     }
                     last_today = snapshot.today();
                 }
@@ -308,12 +396,13 @@ pub fn run(cfg: &Config) {
             save_pos(&store);
             // 拖动只是移动窗口：layered 模式下卡片内容与位置无关，不必重绘
             // （CPU 后端整帧 ~6ms，拖动时每帧重绘 5 张卡会白烧一个核）。
-            // 亚克力底图要按新位置重新取景，只重绘移动的那几张卡。
-            if backdrop == crate::Backdrop::Acrylic {
-                for (idx, _) in &moved {
-                    if let Some(card) = cards.iter().find(|c| c.index() == *idx) {
-                        render_card(&renderer, card, &snapshot);
-                    }
+            // 亚克力底图要按新位置重新取景，只重绘移动的**亚克力**卡片。
+            for (idx, _) in &moved {
+                if modes.get(idx).copied() != Some(Backdrop::Acrylic) {
+                    continue;
+                }
+                if let Some(card) = cards.iter().find(|c| c.index() == *idx) {
+                    render_card(&renderer, card, &snapshot, true);
                 }
             }
         } else if !moved.is_empty() {
@@ -331,7 +420,7 @@ pub fn run(cfg: &Config) {
             last_today = today;
             snapshot.now_millis = local_now_millis();
             if !cards.is_empty() {
-                render_all(&renderer, &cards, &snapshot);
+                render_all(&renderer, &cards, &snapshot, &modes);
             }
         }
 
@@ -341,23 +430,27 @@ pub fn run(cfg: &Config) {
             last_maint = Instant::now();
             // 壁纸换图/分辨率变化：刷新底图并重绘一次（内部 30s 节流）。
             if crate::backdrop::refresh(false) && !cards.is_empty() {
-                render_all(&renderer, &cards, &snapshot);
+                render_all(&renderer, &cards, &snapshot, &modes);
             }
             if let Some(new_anchor) = platform::find_desktop_anchor() {
                 anchor = new_anchor;
             }
-            if platform::card_window_count() != skins::SKINS.len() {
+            // 可见卡片窗口数应与存活卡片一致；被系统意外销毁则按当前
+            // 每卡配置整体重建（hidden 的组件不建）。
+            if platform::card_window_count() != cards.len() {
                 cards.clear(); // 销毁旧窗口（Drop：DestroyWindow + 释放目标）
                 let store = load_pos_store();
-                let new_cards = create_cards(&renderer, &store);
+                let (new_cards, new_modes) =
+                    create_cards(&renderer, &store, global_backdrop, &hidden_ids);
                 if !new_cards.is_empty() {
-                    render_all(&renderer, &new_cards, &snapshot);
+                    render_all(&renderer, &new_cards, &snapshot, &new_modes);
                     for card in &new_cards {
                         platform::show_window(card.hwnd());
                     }
                     place_cards(&mut anchor, z_mode);
                 }
                 cards = new_cards;
+                modes = new_modes;
             }
         }
 

@@ -97,13 +97,21 @@ pub fn refresh(force: bool) -> bool {
 const GLASS_OPACITY: f32 = 0.86;
 
 /// 在 `pixels`（预乘 BGRA, w×h）的卡片形状内铺一层模糊壁纸，作为**底层**。
-/// `screen` 是该像素缓冲左上角对应的屏幕坐标；`radius` 是卡片圆角（物理像素）。
+/// `screen` 是该像素缓冲左上角对应的屏幕坐标；`radius` 是卡片圆角（物理像素）；
+/// `on` 是**这张卡**是否启用亚克力（每卡可独立配置，见 `persist::card_backdrop`）。
 ///
 /// 注意这不是「给透明卡片加一点淡色」：那样子像素 alpha 不变，背后的桌面
 /// 仍然清晰透出，观感就是全透明。这里按 `GLASS_OPACITY` 提升每个像素的
 /// alpha（内容越透明提升越多），真正把背景换成模糊壁纸。
-pub fn composite_under(pixels: &mut [u8], w: usize, h: usize, screen: (i32, i32), radius: f32) {
-    if !ENABLED.load(Ordering::Relaxed) {
+pub fn composite_under(
+    pixels: &mut [u8],
+    w: usize,
+    h: usize,
+    screen: (i32, i32),
+    radius: f32,
+    on: bool,
+) {
+    if !on || !ENABLED.load(Ordering::Relaxed) {
         return;
     }
     let guard = WALLPAPER.lock().unwrap();

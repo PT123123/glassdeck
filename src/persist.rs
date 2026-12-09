@@ -31,6 +31,15 @@ pub struct WidgetPosStore {
     /// 读取时清掉让新默认（acrylic）生效。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backdrop_v: Option<u32>,
+    /// **每张卡**的背景偏好（皮肤 id → "layered"/"acrylic"）。
+    /// 缺省条目 = 跟随全局 `backdrop`；右键菜单里的亚克力开关按卡切换，
+    /// 每张卡片可以各自不同。
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub card_backdrop: std::collections::HashMap<String, String>,
+    /// 用户单独退出的组件（皮肤 id）。启动时不再建窗；
+    /// 任一存活卡片的右键菜单提供「恢复已关闭的组件」。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub card_hidden: Vec<String>,
     /// v4 兼容字段（读旧档用；写出时省略）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fragment: Option<(i32, i32)>,
@@ -62,6 +71,33 @@ impl WidgetPosStore {
     pub fn set_backdrop(&mut self, b: super::Backdrop) {
         self.backdrop = Some(b.key().to_string());
         self.backdrop_v = Some(BACKDROP_VERSION);
+    }
+
+    /// 某张卡片的背景偏好；None = 跟随全局 `backdrop`。
+    pub fn card_backdrop(&self, id: &str) -> Option<super::Backdrop> {
+        match self.card_backdrop.get(id).map(|s| s.as_str()) {
+            Some("layered") => Some(super::Backdrop::Layered),
+            Some("acrylic") => Some(super::Backdrop::Acrylic),
+            _ => None,
+        }
+    }
+
+    /// 写入某张卡片的背景偏好（右键菜单单卡切换）。
+    pub fn set_card_backdrop(&mut self, id: &str, b: super::Backdrop) {
+        self.card_backdrop.insert(id.to_string(), b.key().to_string());
+    }
+
+    /// 该组件是否被用户单独退出。
+    pub fn card_hidden(&self, id: &str) -> bool {
+        self.card_hidden.iter().any(|h| h == id)
+    }
+
+    /// 记录/恢复组件退出状态（按皮肤 id）。
+    pub fn set_card_hidden(&mut self, id: &str, hidden: bool) {
+        self.card_hidden.retain(|h| h != id);
+        if hidden {
+            self.card_hidden.push(id.to_string());
+        }
     }
 }
 
@@ -135,6 +171,18 @@ pub fn normalize_store(
         store.backdrop = None;
         store.backdrop_v = Some(BACKDROP_VERSION);
     }
+    // 单卡配置只认当前注册表里的皮肤 id；全部卡片都被标成「退出」时
+    // 清空——否则下次启动一张卡都不建，用户没有任何入口恢复。
+    store
+        .card_hidden
+        .retain(|id| skins::SKINS.iter().any(|s| s.id == id));
+    if store.card_hidden.len() >= skins::SKINS.len() {
+        store.card_hidden.clear();
+    }
+    store.card_backdrop.retain(|id, mode| {
+        skins::SKINS.iter().any(|s| s.id == id)
+            && matches!(mode.as_str(), "layered" | "acrylic")
+    });
     for spec in skins::SKINS {
         let keep = store
             .positions
@@ -261,5 +309,60 @@ mod tests {
         // 旧版 VigorHub 的存档（无 z_mode 键）也能读
         let legacy = store_from(r#"{"v":5,"positions":{"fragment":[1,2],"sleep":[3,4]}}"#);
         assert_eq!(legacy.z_mode(), ZMode::Desktop);
+    }
+
+    #[test]
+    fn per_card_backdrop_roundtrips_and_follows_global_by_default() {
+        let s = store_from(r#"{"v":5,"positions":{},"backdrop":"acrylic"}"#);
+        let n = normalize_store(s, |_, _| true);
+        assert_eq!(n.card_backdrop("weather"), None); // 缺省跟随全局
+        let mut n2 = n.clone();
+        n2.set_card_backdrop("weather", super::super::Backdrop::Layered);
+        n2.set_card_backdrop("stock", super::super::Backdrop::Acrylic);
+        let json = serde_json::to_string(&n2).unwrap();
+        let roundtrip = normalize_store(
+            serde_json::from_str(&json).unwrap(),
+            |_, _| true,
+        );
+        assert_eq!(
+            roundtrip.card_backdrop("weather"),
+            Some(super::super::Backdrop::Layered)
+        );
+        assert_eq!(
+            roundtrip.card_backdrop("stock"),
+            Some(super::super::Backdrop::Acrylic)
+        );
+        // 未知 id / 非法值在归一化时清掉
+        let mut junk = n2.clone();
+        junk.card_backdrop.insert("nope".into(), "acrylic".into());
+        junk.card_backdrop.insert("sleep".into(), "glass".into());
+        let junk = normalize_store(junk, |_, _| true);
+        assert_eq!(junk.card_backdrop("nope"), None);
+        assert_eq!(junk.card_backdrop("sleep"), None);
+        assert_eq!(
+            junk.card_backdrop("weather"),
+            Some(super::super::Backdrop::Layered)
+        );
+    }
+
+    #[test]
+    fn card_hidden_roundtrip_and_everything_hidden_is_reset() {
+        let mut s = store_from(r#"{"v":5,"positions":{}}"#);
+        s.set_card_hidden("fragment", true);
+        s.set_card_hidden("sleep", true);
+        assert!(s.card_hidden("fragment") && s.card_hidden("sleep"));
+        assert!(!s.card_hidden("weather"));
+        s.set_card_hidden("fragment", false);
+        assert!(!s.card_hidden("fragment"));
+        let json = serde_json::to_string(&s).unwrap();
+        let back = normalize_store(serde_json::from_str(&json).unwrap(), |_, _| true);
+        assert!(back.card_hidden("sleep"));
+        // 全部卡片退出 = 存档死锁防护：下次启动必须至少有一张卡可恢复
+        let mut all = store_from(r#"{"v":5,"positions":{}}"#);
+        for spec in skins::SKINS {
+            all.set_card_hidden(spec.id, true);
+        }
+        let n = normalize_store(all, |_, _| true);
+        assert!(n.card_hidden.is_empty());
     }
 }

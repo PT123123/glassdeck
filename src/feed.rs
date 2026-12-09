@@ -107,6 +107,9 @@ pub struct FeedPrefs {
     pub secid: String,
     pub name: String,
     pub mode: TrendMode,
+    /// 天气城市名（见 [`CITIES`]；空/未知 = 广州）。
+    #[serde(default)]
+    pub city: String,
 }
 
 impl Default for FeedPrefs {
@@ -116,6 +119,7 @@ impl Default for FeedPrefs {
             secid: "116.00700".into(),
             name: "腾讯控股".into(),
             mode: TrendMode::Intraday,
+            city: "广州".into(),
         }
     }
 }
@@ -156,6 +160,81 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("105.AAPL", "苹果"),
 ];
 
+// ================================================================ 城市预设
+
+/// 天气卡可切换的城市（右键菜单「切换城市」）。
+///
+/// `area` 会直接画在卡片页脚，字符必须都在字形图集里
+/// （新增城市文案后跑 `just glyphs` 重建图集并提交）。
+pub struct CityPreset {
+    /// 城市名：菜单显示 + `feed_prefs.json` 的偏好键。
+    pub name: &'static str,
+    /// 卡片页脚的位置说明。
+    pub area: &'static str,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// 城市列表（与 Rainmeter WeatherMenu 同款：预设列表而非任意输入）。
+pub const CITIES: &[CityPreset] = &[
+    CityPreset {
+        name: "广州",
+        area: "广州 · 黄埔区 · 开源大道东",
+        lat: 23.1706011,
+        lon: 113.5278958,
+    },
+    CityPreset {
+        name: "北京",
+        area: "北京",
+        lat: 39.9042,
+        lon: 116.4074,
+    },
+    CityPreset {
+        name: "上海",
+        area: "上海",
+        lat: 31.2304,
+        lon: 121.4737,
+    },
+    CityPreset {
+        name: "杭州",
+        area: "杭州",
+        lat: 30.2741,
+        lon: 120.1551,
+    },
+    CityPreset {
+        name: "成都",
+        area: "成都",
+        lat: 30.5728,
+        lon: 104.0668,
+    },
+    CityPreset {
+        name: "深圳",
+        area: "深圳",
+        lat: 22.5431,
+        lon: 114.0579,
+    },
+    CityPreset {
+        name: "南京",
+        area: "南京",
+        lat: 32.0603,
+        lon: 118.7969,
+    },
+    CityPreset {
+        name: "武汉",
+        area: "武汉",
+        lat: 30.5928,
+        lon: 114.3055,
+    },
+];
+
+/// 按偏好键（城市名）找预设；未知/空 → 默认广州。
+pub fn city_by_name(name: &str) -> &'static CityPreset {
+    CITIES
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or(&CITIES[0])
+}
+
 /// secid → 计价前缀。116 = 港股，105 = 美股，其余 A 股。
 pub fn currency_of(secid: &str) -> &'static str {
     if secid.starts_with("116.") {
@@ -182,9 +261,21 @@ fn http_get(url: &str) -> Result<String, String> {
 const QUOTE_URL: &str = "https://push2.eastmoney.com/api/qt/stock/get?secid={SECID}&fltt=2&fields=f43,f44,f45,f46,f57,f58,f60,f86,f169,f170";
 const INTRADAY_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid={SECID}&fields1=f1,f2,f3,f4,f5,f6,f7,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58&ndays=1&iscr=0";
 const DAILY_URL: &str = "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={SECID}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55,f56,f57,f58&klt=101&fqt=1&end=20500101&lmt={LIMIT}";
-const WEATHER_URL: &str = "https://api.open-meteo.com/v1/forecast?latitude=23.1706011&longitude=113.5278958&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_direction_10m,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,uv_index_max&minutely_15=precipitation,precipitation_probability&timezone=auto&forecast_days=3&wind_speed_unit=kmh";
+/// Open-Meteo 请求（经纬度按当前城市偏好拼接，见 [`CITIES`]）。
+fn weather_url(city: &CityPreset) -> String {
+    format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}\
+         &current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,\
+         weather_code,wind_speed_10m,wind_direction_10m,is_day\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,\
+         precipitation_probability_max,precipitation_sum,uv_index_max\
+         &minutely_15=precipitation,precipitation_probability\
+         &timezone=auto&forecast_days=3&wind_speed_unit=kmh",
+        city.lat, city.lon
+    )
+}
 
-/// 卡片位置说明（与 Rainmeter ini 的 AreaName 一致）。
+/// 卡片位置说明（与 Rainmeter ini 的 AreaName 一致；广州为默认城市）。
 pub const WEATHER_AREA: &str = "广州 · 黄埔区 · 开源大道东";
 
 // ================================================================ 解析（纯函数）
@@ -307,11 +398,12 @@ pub fn nice_ceiling(v: f64) -> f64 {
 
 /// 解析 Open-Meteo 详细响应。`now_local` 传「城市本地时间」的
 /// `YYYY-MM-DDTHH:MM`（用于从 15 分钟序列里找到当前槽位）；
-/// `now_ms` 是 UTC 毫秒（刷新时间戳）。
+/// `now_ms` 是 UTC 毫秒（刷新时间戳）；`area` 是卡片的城市说明文案。
 pub fn parse_open_meteo(
     raw: &str,
     now_local_slot: Option<&str>,
     now_ms: i64,
+    area: &'static str,
 ) -> Result<WeatherFull, String> {
     let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     let cur = v.get("current").ok_or("no current")?;
@@ -411,7 +503,7 @@ pub fn parse_open_meteo(
     }
 
     Ok(WeatherFull {
-        area: WEATHER_AREA,
+        area,
         code,
         is_day,
         temp: gnum(cur, "temperature_2m"),
@@ -565,9 +657,9 @@ fn fetch_quote(secid: &str, mode: TrendMode, fetch_series: bool) -> Option<Stock
 }
 
 /// 抓一轮天气（锁外执行）。
-fn fetch_weather() -> Option<WeatherFull> {
-    let raw = http_get(WEATHER_URL).ok()?;
-    match parse_open_meteo(&raw, Some(&now_local_slot()), now_ms()) {
+fn fetch_weather(city: &CityPreset) -> Option<WeatherFull> {
+    let raw = http_get(&weather_url(city)).ok()?;
+    match parse_open_meteo(&raw, Some(&now_local_slot()), now_ms(), city.area) {
         Ok(w) => Some(w),
         Err(e) => {
             eprintln!("feed: weather parse: {e}");
@@ -623,6 +715,7 @@ pub fn start() {
                         Some((
                             inner.prefs.secid.clone(),
                             inner.prefs.mode,
+                            inner.prefs.city.clone(),
                             quote_due,
                             series_due,
                             weather_due,
@@ -632,7 +725,7 @@ pub fn start() {
                     }
                 };
 
-                if let Some((secid, mode, quote_due, series_due, weather_due)) = claim {
+                if let Some((secid, mode, city, quote_due, series_due, weather_due)) = claim {
                     if quote_due || series_due {
                         // 只在 quote 到期时沿用旧走势；series 到期必重抓。
                         if let Some(card) = fetch_quote(&secid, mode, series_due) {
@@ -650,11 +743,17 @@ pub fn start() {
                         }
                     }
                     if weather_due {
-                        if let Some(w) = fetch_weather() {
+                        let preset = city_by_name(&city);
+                        if let Some(w) = fetch_weather(preset) {
                             let mut g = FEED.lock().unwrap();
                             if let Some(inner) = g.as_mut() {
-                                inner.weather = Some(w);
-                                DIRTY.store(true, Ordering::Relaxed);
+                                if inner.prefs.city == city {
+                                    inner.weather = Some(w);
+                                    DIRTY.store(true, Ordering::Relaxed);
+                                } else {
+                                    // 抓取期间切了城市：立刻重来。
+                                    inner.next_weather = Instant::now();
+                                }
                             }
                         }
                     }
@@ -706,6 +805,42 @@ pub fn set_stock(secid: &str, name: &str) {
         inner.next_quote = Instant::now();
         inner.next_series = Instant::now();
         save_prefs(&inner.prefs);
+    }
+}
+
+/// 菜单：切换天气城市并立即重抓。
+pub fn set_city(name: &str) {
+    let mut g = FEED.lock().unwrap();
+    if let Some(inner) = g.as_mut() {
+        inner.prefs.city = name.to_string();
+        inner.next_weather = Instant::now();
+        save_prefs(&inner.prefs);
+    }
+}
+
+/// 菜单勾选态用：当前偏好快照（feed 线程未起时给默认值）。
+pub fn prefs_snapshot() -> FeedPrefs {
+    FEED.lock()
+        .unwrap()
+        .as_ref()
+        .map(|g| g.prefs.clone())
+        .unwrap_or_default()
+}
+
+/// 菜单：只重抓行情。
+pub fn refresh_stock() {
+    let mut g = FEED.lock().unwrap();
+    if let Some(inner) = g.as_mut() {
+        inner.next_quote = Instant::now();
+        inner.next_series = Instant::now();
+    }
+}
+
+/// 菜单：只重抓天气。
+pub fn refresh_weather() {
+    let mut g = FEED.lock().unwrap();
+    if let Some(inner) = g.as_mut() {
+        inner.next_weather = Instant::now();
     }
 }
 
@@ -836,7 +971,8 @@ mod tests {
             "precipitation_probability":[0,30,55,10,0,0,0,0,0,0]
           }
         }"#;
-        let w = parse_open_meteo(raw, Some("2026-12-08T15:00"), 0).unwrap();
+        let w = parse_open_meteo(raw, Some("2026-12-08T15:00"), 0, WEATHER_AREA).unwrap();
+        assert_eq!(w.area, WEATHER_AREA);
         assert_eq!(w.temp, Some(21.4));
         assert_eq!(w.code, 2);
         assert!(w.is_day);
@@ -849,5 +985,52 @@ mod tests {
         assert_eq!(w.slots[1].mm, Some(0.2));
         assert_eq!(w.slots[2].prob, Some(55.0));
         assert_eq!(w.peak_mm, Some(0.5));
+    }
+
+    #[test]
+    fn city_presets_and_lookup() {
+        // 预设城市名唯一、经纬度在合理范围、默认广州。
+        let mut names = std::collections::HashSet::new();
+        for c in CITIES {
+            assert!(names.insert(c.name), "duplicate city {}", c.name);
+            assert!(c.lat.abs() < 90.0 && c.lon.abs() < 180.0);
+            assert!(!c.area.is_empty());
+        }
+        assert_eq!(city_by_name("").name, "广州");
+        assert_eq!(city_by_name("不存在").name, "广州");
+        assert_eq!(city_by_name("北京").name, "北京");
+        // 请求 URL 使用所选城市的坐标
+        let beijing = city_by_name("北京");
+        let url = weather_url(beijing);
+        assert!(url.contains(&format!("latitude={}", beijing.lat)));
+        assert!(url.contains(&format!("longitude={}", beijing.lon)));
+    }
+
+    #[test]
+    fn feed_prefs_city_defaults_for_legacy_files() {
+        // 旧版 feed_prefs.json（没有 city 键）也能反序列化，城市回落到广州。
+        let legacy: FeedPrefs =
+            serde_json::from_str(r#"{"secid":"116.00700","name":"腾讯控股","mode":"Intraday"}"#)
+                .unwrap();
+        assert_eq!(legacy.city, "");
+        assert_eq!(city_by_name(&legacy.city).name, "广州");
+        assert_eq!(FeedPrefs::default().city, "广州");
+    }
+
+    /// 菜单「切换城市」的命令路径：`set_city` 只改城市偏好（落盘在
+    /// CONFIG 就绪时），并安排下一轮天气抓取。
+    #[test]
+    fn set_city_updates_prefs_in_memory() {
+        // 初始化 FEED 但不抓网络（inject 只填偏好/占位）。
+        crate::feed::inject_for_render(None, None);
+        set_city("北京");
+        let snap = prefs_snapshot();
+        assert_eq!(snap.city, "北京");
+        // 股票偏好不被城市切换影响。
+        assert_eq!(snap.name, "腾讯控股");
+        assert_eq!(city_by_name(&snap.city).name, "北京");
+        // 切回未知城市名 = 广州默认（菜单只给预设，这里测兜底）。
+        set_city("不存在的城市");
+        assert_eq!(city_by_name(&prefs_snapshot().city).name, "广州");
     }
 }
