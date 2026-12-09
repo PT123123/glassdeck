@@ -109,6 +109,18 @@ impl WidgetSnapshot {
     pub fn weekday(&self) -> i64 {
         (self.today() + 3).rem_euclid(7)
     }
+
+    /// 两份快照的**可见数据**是否相同（忽略抓取时刻 `now_millis`）。
+    ///
+    /// 宿主 state.json 里的连接状态/日志行等字段变化也会让文件字节改变，
+    /// 但那些不参与卡片绘制——只有这里列出的数据变了才值得重绘。
+    pub fn data_eq(&self, other: &WidgetSnapshot) -> bool {
+        self.sleeps == other.sleeps
+            && self.usage_days == other.usage_days
+            && self.screen_last == other.screen_last
+            && self.weather == other.weather
+            && self.stocks == other.stocks
+    }
 }
 
 /// 从数据文件解析快照。文件不存在/解析失败返回 None（渲染空态）。

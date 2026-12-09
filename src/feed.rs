@@ -10,7 +10,7 @@
 //!
 //! 解析函数全部是纯函数（JSON 字符串进 → 视图模型出），离线可测。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -573,7 +573,16 @@ struct FeedInner {
 }
 
 static FEED: Mutex<Option<FeedInner>> = Mutex::new(None);
-static DIRTY: AtomicBool = AtomicBool::new(false);
+/// 引擎重绘的脏位（按数据来源）：行情 60s 轮询只该重绘行情卡，
+/// 不该把五张卡整帧重画（2× DPI 下整帧 ~250ms，空闲 CPU 会被拉高）。
+static DIRTY: AtomicU8 = AtomicU8::new(0);
+
+/// [`take_dirty`] 的位：行情数据有新值。
+pub const DIRTY_STOCK: u8 = 1;
+/// [`take_dirty`] 的位：天气数据有新值。
+pub const DIRTY_WEATHER: u8 = 2;
+/// [`take_dirty`] 的位：歌词有新值（引擎侧另有歌词脏位，同值合并）。
+pub const DIRTY_LYRICS: u8 = 4;
 
 /// 离屏渲染/布局验收（`dump_card_renders` 测试）注入样例数据用；
 /// 正常运行不调用（数据只由抓取线程写入）。
@@ -733,7 +742,7 @@ pub fn start() {
                             if let Some(inner) = g.as_mut() {
                                 if inner.prefs.secid == secid && inner.prefs.mode == mode {
                                     inner.stock = Some(card);
-                                    DIRTY.store(true, Ordering::Relaxed);
+                                    DIRTY.fetch_or(DIRTY_STOCK, Ordering::Relaxed);
                                 } else {
                                     // 抓取期间用户切了股票/模式：立刻重来。
                                     inner.next_quote = Instant::now();
@@ -749,7 +758,7 @@ pub fn start() {
                             if let Some(inner) = g.as_mut() {
                                 if inner.prefs.city == city {
                                     inner.weather = Some(w);
-                                    DIRTY.store(true, Ordering::Relaxed);
+                                    DIRTY.fetch_or(DIRTY_WEATHER, Ordering::Relaxed);
                                 } else {
                                     // 抓取期间切了城市：立刻重来。
                                     inner.next_weather = Instant::now();
@@ -764,9 +773,9 @@ pub fn start() {
         .expect("spawn feed thread");
 }
 
-/// 引擎主循环每轮调用：有新数据？
-pub fn take_dirty() -> bool {
-    DIRTY.swap(false, Ordering::Relaxed)
+/// 引擎主循环每轮调用：取走重绘脏位（见 [`DIRTY_STOCK`] 等）。
+pub fn take_dirty() -> u8 {
+    DIRTY.swap(0, Ordering::Relaxed)
 }
 
 /// 当前行情卡数据（快照克隆）。

@@ -65,7 +65,18 @@ static SHELL_TRANSITION: AtomicBool = AtomicBool::new(false);
 
 /// 拖动/移动后待落盘的位置：(皮肤索引, 物理屏幕坐标)。
 /// 平台层不关心具体是哪块皮肤——引擎按 `SKINS[index].id` 写入持久化。
-static MOVED: Mutex<Vec<(usize, (i32, i32))>> = Mutex::new(Vec::new());/// 悬停在卡片上的滚轮滚动量（正值 = 上滚）。引擎取出后交给皮肤语义
+static MOVED: Mutex<Vec<(usize, (i32, i32))>> = Mutex::new(Vec::new());
+
+/// 壁纸/显示器配置变化（WM_SETTINGCHANGE(SPI_SETDESKWALLPAPER) /
+/// WM_DISPLAYCHANGE 广播）：引擎取走后立即重抓壁纸底图。
+static BACKDROP_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// 取走「壁纸底图需要重抓」标志。
+pub fn take_backdrop_dirty() -> bool {
+    BACKDROP_DIRTY.swap(false, Ordering::Relaxed)
+}
+
+/// 悬停在卡片上的滚轮滚动量（正值 = 上滚）。引擎取出后交给皮肤语义
 /// （行情卡：切 分时↔日K）。Windows「滚动非活动窗口」开启时（Win10
 /// 1803+ 默认开），无焦点卡片也能收到 WM_MOUSEWHEEL。
 static WHEEL: Mutex<Vec<(usize, i32)>> = Mutex::new(Vec::new());
@@ -666,6 +677,18 @@ unsafe extern "system" fn widget_wndproc(
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             super::context_menu::popup(hwnd, pt.x, pt.y, idx.max(0) as usize);
+            LRESULT(0)
+        }
+        // 壁纸/显示器配置变化：标记引擎重抓底图（避免按固定周期轮询截图）。
+        windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
+            // SPI_SETDESKWALLPAPER = 0x0014；其它设置变更忽略。
+            if wparam.0 == 0x0014 {
+                BACKDROP_DIRTY.store(true, Ordering::Relaxed);
+            }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE => {
+            BACKDROP_DIRTY.store(true, Ordering::Relaxed);
             LRESULT(0)
         }
         // 拦截非用户驱动的外部移动：① Win+D / 桌面动画期间一律拦

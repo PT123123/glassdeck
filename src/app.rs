@@ -228,6 +228,11 @@ pub fn run(cfg: &Config) {
     apply_z(&cards, &z_modes, anchor);
 
     let mut last_stamp = state_stamp(&cfg.state_path);
+    // 内容哈希：宿主会按固定节奏重写 state.json（LAN 组播自收 → 每 2 秒
+    // 一次 save），mtime/大小变化不代表数据变化。只有**字节内容**变了才
+    // 重新解析 + 重绘，否则空闲时每 2 秒全卡重绘会白烧一个核（验收实测
+    // 25% → 目标 0）。
+    let mut last_state_hash = state_hash(&cfg.state_path);
     let mut last_today = snapshot.today();
     let mut last_maint = Instant::now();
     // Win+D 过渡期只补一次重贴：MIN/FG 两个事件合并到同一个时间点，
@@ -403,10 +408,12 @@ pub fn run(cfg: &Config) {
             }
         }
 
-        // ---- 数据自抓：feed 线程抓到新行情/天气 → 重绘；滚轮 → 切走势模式 ----
-        let mut feed_dirty = crate::feed::take_dirty();
+        // ---- 数据自抓：按来源只重绘受影响的卡 ----
+        // 行情 60s 轮询、歌词 400ms 进度都属于高频更新；以前每次把五张卡
+        // 整帧重画（2× DPI 下 ~250ms），空闲 CPU 被拉到不可接受的水平。
+        let mut dirty = crate::feed::take_dirty();
         if crate::lyrics::take_dirty() {
-            feed_dirty = true;
+            dirty |= crate::feed::DIRTY_LYRICS;
         }
         // 滚轮只对行情卡生效（Rainmeter：滚轮切分时/日K）。
         let wheel_on_stock = platform::take_wheel_events().iter().any(|(idx, _)| {
@@ -416,22 +423,42 @@ pub fn run(cfg: &Config) {
         });
         if wheel_on_stock {
             crate::feed::cycle_mode();
-            feed_dirty = true;
+            dirty |= crate::feed::DIRTY_STOCK;
         }
-        if feed_dirty && !cards.is_empty() {
-            render_all(&renderer, &cards, &snapshot, &modes);
+        if dirty != 0 && !cards.is_empty() {
+            for card in &cards {
+                let hit = match skins::SKINS[card.index()].id {
+                    "stock" => dirty & crate::feed::DIRTY_STOCK != 0,
+                    "weather" => dirty & crate::feed::DIRTY_WEATHER != 0,
+                    "lyrics" => dirty & crate::feed::DIRTY_LYRICS != 0,
+                    _ => false,
+                };
+                if hit {
+                    let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
+                    render_card(&renderer, card, &snapshot, acrylic);
+                }
+            }
         }
 
-        // ---- 数据监视：宿主每次落盘（同步/设置变更）这里就会重绘 ----
+        // ---- 数据监视：宿主按固定节奏重写 state.json（内容常常完全相同）----
+        // mtime/大小只作廉价触发；字节哈希过滤原样重写；最后再按**可见
+        // 数据**（WidgetSnapshot::data_eq）过滤宿主日志/连接状态之类的
+        // 非绘制字段——三层都通过才重绘。
         if let Some(stamp) = state_stamp(&cfg.state_path) {
             if Some(stamp) != last_stamp {
                 last_stamp = Some(stamp);
-                if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
-                    snapshot = snap;
-                    if !cards.is_empty() {
-                        render_all(&renderer, &cards, &snapshot, &modes);
+                let hash = state_hash(&cfg.state_path);
+                if hash != last_state_hash {
+                    last_state_hash = hash;
+                    if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
+                        if !snapshot.data_eq(&snap) {
+                            snapshot = snap;
+                            if !cards.is_empty() {
+                                render_all(&renderer, &cards, &snapshot, &modes);
+                            }
+                            last_today = snapshot.today();
+                        }
                     }
-                    last_today = snapshot.today();
                 }
             }
         }
@@ -483,8 +510,12 @@ pub fn run(cfg: &Config) {
         // 卡片窗口若意外丢失（例如被系统销毁）则重建并一次性贴回。
         if last_maint.elapsed() >= Duration::from_secs(2) {
             last_maint = Instant::now();
-            // 壁纸换图/分辨率变化：刷新底图并重绘一次（内部 30s 节流）。
-            if crate::backdrop::refresh(false) && !cards.is_empty() {
+            // 壁纸换图/分辨率变化：系统广播（WM_SETTINGCHANGE/SPI_SETDESK
+            // WALLPAPER、WM_DISPLAYCHANGE）会置脏位，这里立即重抓底图并重绘。
+            // 平时不轮询截图——15MP 的 PrintWindow 每次要几百毫秒，会破坏
+            // 「闲置 CPU = 0」；`refresh(false)` 只保留很长的兜底过期时间。
+            let force = platform::take_backdrop_dirty();
+            if crate::backdrop::refresh(force) && !cards.is_empty() {
                 render_all(&renderer, &cards, &snapshot, &modes);
             }
             if let Some(new_anchor) = platform::find_desktop_anchor() {
@@ -527,8 +558,7 @@ pub fn run(cfg: &Config) {
         } else {
             200
         };
-        platform::wait_message(timeout);
-    }
+        platform::wait_message(timeout);    }
 }
 
 /// 按 z 模式放置卡片。topmost：压到最顶；desktop：贴回桌面锚点之上。
@@ -562,7 +592,7 @@ fn local_now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// 数据文件戳（mtime 纳秒 + 大小），用来发现宿主落盘。
+/// 数据文件戳（mtime 纳秒 + 大小），用来**廉价**发现宿主落盘。
 fn state_stamp(path: &std::path::Path) -> Option<(u128, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
@@ -572,4 +602,17 @@ fn state_stamp(path: &std::path::Path) -> Option<(u128, u64)> {
         .ok()?
         .as_nanos();
     Some((mtime, meta.len()))
+}
+
+/// 数据文件内容哈希（FNV-1a 64）。宿主会被 LAN 组播等事件驱动、每 2 秒
+/// 左右重写一次 state.json，内容经常与上次完全相同；只有内容哈希变化
+/// 才值得重新解析 + 重绘（读 1.2MB + 哈希 ≈ 零点几毫秒）。
+fn state_hash(path: &std::path::Path) -> Option<u64> {
+    let data = std::fs::read(path).ok()?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &data {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(h)
 }

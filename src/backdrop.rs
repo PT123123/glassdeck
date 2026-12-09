@@ -53,8 +53,10 @@ const SCALE: usize = 8;
 const BLUR_RADIUS: usize = 3;
 /// 盒式模糊的遍数（两遍近似高斯；一遍是方盒状，边缘发硬）。
 const BLUR_PASSES: usize = 2;
-/// 壁纸缓存过期时间：桌面壁纸/分辨率变化最多滞后这么久。
-const STALE: Duration = Duration::from_secs(30);
+/// 壁纸缓存兜底过期时间。壁纸/分辨率变化由系统广播驱动（见 platform 的
+/// WM_SETTINGCHANGE/WM_DISPLAYCHANGE → 立即重抓），这里只是兜底；拉长到
+/// 10 分钟避免周期性重抓 15MP 桌面（每次几百毫秒会破坏闲置 CPU=0）。
+const STALE: Duration = Duration::from_secs(600);
 
 struct Wallpaper {
     /// 虚拟屏原点（物理像素）。截图的 (0,0) 对应这个屏幕坐标。
@@ -67,6 +69,15 @@ struct Wallpaper {
 }
 
 static WALLPAPER: Mutex<Option<Wallpaper>> = Mutex::new(None);
+
+/// 壁纸缓存代数：每次重新截图 +1。渲染层用它判断「按卡缓存的模糊底图
+/// 是否还有效」（位置/大小不变且壁纸没换 = 可以整体复用）。
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 当前壁纸代数（缓存失效判定用）。
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
 
 /// 是否启用壁纸模糊（= 亚克力模式）。引擎启动/切换背景时设置。
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -90,6 +101,7 @@ pub fn refresh(force: bool) -> bool {
     }
     if let Some(wp) = capture() {
         *guard = Some(wp);
+        GENERATION.fetch_add(1, Ordering::Relaxed);
         return true;
     }
     false
@@ -156,8 +168,32 @@ pub fn composite_under(
     }
 }
 
+/// 把一张**预乘 BGRA 的模糊壁纸层**垫到内容之下（source-over 的
+/// under 合成）：`out = content + layer × (1 − content_alpha)`。
+///
+/// 与 [`composite_under`] 的逐像素公式等价：在零内容上生成的层
+/// `layer = backdrop × GLASS_OPACITY × cov`、`layer_alpha` 同值，先缓存
+/// 下来反复使用，避免每帧对整卡几万像素重新做双线性采样（2× DPI 下
+/// 单卡约 40–60ms，拖动会明显卡顿）。
+pub fn blend_under(pixels: &mut [u8], layer: &[u8]) {
+    let n = pixels.len().min(layer.len());
+    if n < 4 {
+        return;
+    }
+    for i in (0..n).step_by(4) {
+        let a = pixels[i + 3] as u32;
+        if a == 255 {
+            continue; // 内容完全不透明：底图看不见
+        }
+        let inv = 255 - a;
+        pixels[i] = (pixels[i] as u32 + layer[i] as u32 * inv / 255).min(255) as u8;
+        pixels[i + 1] = (pixels[i + 1] as u32 + layer[i + 1] as u32 * inv / 255).min(255) as u8;
+        pixels[i + 2] = (pixels[i + 2] as u32 + layer[i + 2] as u32 * inv / 255).min(255) as u8;
+        pixels[i + 3] = (a + layer[i + 3] as u32 * inv / 255).min(255) as u8;
+    }
+}
+
 /// 一台显示器的「矩形 ↔ 物理分辨率」对照。
-/// PMv2 感知进程里两者一致（恒等）；进程若退化成 DPI 非感知（manifest
 /// 丢了），`EnumDisplayMonitors` 返回虚拟矩形而 `EnumDisplaySettings`
 /// 仍是物理分辨率，两者之差用于把逻辑坐标换算回物理空间。
 struct MonitorScale {
