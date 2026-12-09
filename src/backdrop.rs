@@ -15,10 +15,13 @@
 //! 并把该区域的不透明度抬到 `GLASS_OPACITY`——否则背后桌面仍以原清晰度
 //! 透出，观感就是「全透明」而不是毛玻璃。
 //!
-//! 坐标系：glassdeck 是 DPI 非感知进程，卡片窗口坐标是**逻辑像素**
-//! （系统按显示器缩放做了虚拟化），而壁纸截图是物理像素。这里用
-//! `EnumDisplayMonitors`（逻辑矩形）+ `EnumDisplaySettings`（物理分辨率）
-//! 建立映射，把卡片矩形换算到物理空间后再取样，避免多屏高缩放下取错区域。
+//! 坐标系：glassdeck.exe 的 manifest 声明 **PerMonitorV2**（见 build.rs），
+//! 进程内所有窗口坐标/壁纸截图/合成缓冲都是**物理像素**，此处映射是恒等
+//! （`step=1`）。per-monitor 换算代码仍保留：manifest 失效（例如换构建
+//! 方式丢了前面那段 `set_manifest`）时进程退化为 DPI 非感知，窗口坐标被
+//! 虚拟化、PrintWindow 也只给半分辨率位图，亚克力取样会整体错位——届时
+//! `EnumDisplayMonitors`（虚拟矩形）+ `EnumDisplaySettings`（物理分辨率）
+//! 能把逻辑坐标尽量换算回来，但**根治办法是把 manifest 补回去**。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -153,7 +156,10 @@ pub fn composite_under(
     }
 }
 
-/// 一台显示器的「逻辑矩形 ↔ 物理分辨率」对照（DPI 非感知进程用）。
+/// 一台显示器的「矩形 ↔ 物理分辨率」对照。
+/// PMv2 感知进程里两者一致（恒等）；进程若退化成 DPI 非感知（manifest
+/// 丢了），`EnumDisplayMonitors` 返回虚拟矩形而 `EnumDisplaySettings`
+/// 仍是物理分辨率，两者之差用于把逻辑坐标换算回物理空间。
 struct MonitorScale {
     logical: (i32, i32, i32, i32),
     physical: (i32, i32, i32, i32),

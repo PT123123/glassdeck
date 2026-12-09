@@ -31,6 +31,24 @@ fn main() {
 
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/app.ico");
+    // **DPI 感知必须显式写进 manifest**：winresource 不会自动生成 manifest，
+    // 缺了它进程就是 DPI 非感知的——混合缩放屏上窗口坐标/尺寸被系统按
+    // 「物理原点 + 逻辑尺寸」虚拟化，PrintWindow(Progman) 也只拿到半分辨率
+    // 位图，亚克力底图按物理空间取样就整体错位（本机 200% 笔记本屏实测
+    // 偏差 ~460px）。PerMonitorV2 下所有坐标都是物理像素，壁纸截图 1:1，
+    // 每卡按所在显示器 DPI 建窗/渲染（target/card_renders 的布局档位也按
+    // 物理缩放选档）。
+    res.set_manifest(
+        r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="GlassDeck" type="win32"/>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>"#,
+    );
     res.set("ProductName", "GlassDeck");
     res.set(
         "FileDescription",
