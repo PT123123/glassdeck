@@ -35,7 +35,9 @@ pub const CARD_PAD: f32 = 14.0;
 
 /// 卡片逻辑尺寸（必须与 `skins::SKINS` 注册表一致，有测试锁死）。
 pub const CARD_SIZES: [(&str, f32, f32); 5] = [
-    ("fragment", 220.0, 212.0),
+    // 155 = CARD_PAD(14) + 热力网格宽(7×16+15=127) + CARD_PAD(14)：
+    // 网格左右缘恰好落在内容边界上，右侧不再多出一截留白。
+    ("fragment", 155.0, 212.0),
     ("sleep", 360.0, 280.0),
     ("weather", 320.0, 340.0),
     ("stock", 250.0, 174.0),
@@ -741,11 +743,11 @@ fn fragment(scale: f32, m: &dyn Metrics) -> BuiltCard {
     let (w, h) = (CARD_SIZES[0].1, CARD_SIZES[0].2);
     let mut b = Builder::new("fragment", w, h, scale, m);
 
-    b.text(14.0, 14.0, Align::Left, "今日碎片", 13.0, true, "今日碎片");
-    b.text(206.0, 14.0, Align::Right, "23:59", 13.0, false, "23:59");
-    b.text(14.0, 36.0, Align::Left, "888 天", 13.0, false, "8888 天");
+    b.text(CARD_PAD, 14.0, Align::Left, "今日碎片", 13.0, true, "今日碎片");
+    b.text(w - CARD_PAD, 14.0, Align::Right, "23:59", 13.0, false, "23:59");
+    b.text(CARD_PAD, 36.0, Align::Left, "888 天", 13.0, false, "8888 天");
     b.text(
-        14.0,
+        CARD_PAD,
         178.0,
         Align::Left,
         "23:59起 23:59睡",
@@ -754,17 +756,22 @@ fn fragment(scale: f32, m: &dyn Metrics) -> BuiltCard {
         "23:59起 23:59睡",
     );
 
-    // 8 周 × 7 天热力网格：15px 格子 + 1px 间距，整体居中。
+    // 8 周 × 7 天热力网格：15px 格子 + 1px 间距。网格与标题 / 天数 / 页脚
+    // 共享同一条左基线（CARD_PAD），不再单独水平居中，避免两条对齐线互相错位。
     let cell = b.px(15.0);
     let step = b.px(16.0);
     let grid_w = 7.0 * step + cell;
     let grid_h = 6.0 * step + cell;
-    let x0 = b.px((w - grid_w) / 2.0);
+    let x0 = b.px(CARD_PAD);
     let y0 = b.px(60.0);
     for col in 0..8 {
         for row in 0..7 {
-            b.points
-                .push((x0 + col as f32 * step, y0 + row as f32 * step));
+            // 每个格子左上角都单独吸附到本档设备像素网格：否则浮点累加的
+            // 列 / 行起点在 125% / 150% 下会亚像素错开，显得格子大小不一、
+            // 横纵间距忽大忽小。
+            let x = b.px(x0 + col as f32 * step);
+            let y = b.px(y0 + row as f32 * step);
+            b.points.push((x, y));
         }
     }
     b.cell_size = cell;
@@ -1476,6 +1483,16 @@ mod tests {
             let foot = &card.texts[slots::fragment::FOOT];
             let grid = card.keepouts[0];
             assert!(foot.y >= grid.y + grid.h, "footer overlaps grid");
+            // 网格左右缘落在内容边界上：左缘 = CARD_PAD，右缘 = 卡片宽 - CARD_PAD
+            // （右上角「23:59」的右锚点也在这里）。设备像素吸附最多带来 1px 偏差。
+            let tol = 1.0 / scale + 0.5;
+            assert!((grid.x - CARD_PAD).abs() <= tol, "grid left drift: {}", grid.x);
+            assert!(
+                (grid.x + grid.w - (card.w - CARD_PAD)).abs() <= tol,
+                "grid right drift: {} vs {}",
+                grid.x + grid.w,
+                card.w - CARD_PAD
+            );
         }
     }
 

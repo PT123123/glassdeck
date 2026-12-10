@@ -47,7 +47,7 @@ pub static SKINS: &[SkinSpec] = &[
     SkinSpec {
         id: "fragment",
         title: "今日碎片",
-        size: (220.0, 212.0),
+        size: (155.0, 212.0),
         default_pos: (1203, 383),
         title_click_w: 75.0,
         draw: fragment::draw,
