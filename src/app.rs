@@ -258,12 +258,45 @@ pub fn run(cfg: &Config) {
     // 避免高频 SetWindowPos 造成的图标层重排/组件闪烁。
     let mut deferred_reband_at: Option<Instant> = None;
     let mut shell_transition_until: Option<Instant> = None;
+    // 全屏应用检测（1 秒一次，开销可忽略）：游戏/全屏视频时隐藏该显示器的
+    // 卡片，退出全屏再恢复。只做窗口 ShowWindow，不销毁渲染目标。
+    let mut last_fullscreen_check = Instant::now();
+    let mut fullscreen_hidden: Option<isize> = None;
 
     loop {
         // 泵消息：命中测试 / 拖动 / WM_MOVE / WM_CLOSE / 右键菜单 / WinEvent 回调
         platform::pump_messages();
         if platform::quit_requested() {
             break;
+        }
+
+        // 全屏应用（游戏/视频）：DWM 对桌面带的亚克力/分层窗口仍会合成，
+        // 核显上白抢 GPU/带宽。隐藏前台窗口所在显示器的卡片；其他屏保留。
+        // 退出全屏先重绘再显示，避免露出隐藏期间的旧帧。
+        if cfg.hide_in_fullscreen && last_fullscreen_check.elapsed() >= Duration::from_secs(1) {
+            last_fullscreen_check = Instant::now();
+            let next = platform::fullscreen_app_monitor();
+            if next != fullscreen_hidden {
+                let was_hidden = fullscreen_hidden.is_some();
+                if next.is_none() {
+                    render_all(&renderer, &cards, &snapshot, &modes);
+                }
+                for card in &cards {
+                    let on_target = platform::monitor_of(card.hwnd()) == next;
+                    if next.is_some() && on_target {
+                        platform::hide_window(card.hwnd());
+                    } else {
+                        platform::show_window(card.hwnd());
+                    }
+                }
+                if next.is_none() || was_hidden {
+                    if let Some(new_anchor) = platform::find_desktop_anchor() {
+                        anchor = new_anchor;
+                    }
+                    apply_z(&cards, &z_modes, anchor);
+                }
+                fullscreen_hidden = next;
+            }
         }
 
         // 跨屏 DPI 变化：先按新物理尺寸重建渲染目标，再用新尺寸重绘。

@@ -501,6 +501,100 @@ pub fn show_window(hwnd: HWND) {
     }
 }
 
+/// 隐藏卡片窗口（不销毁；[`show_window`] 恢复）。
+pub fn hide_window(hwnd: HWND) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
+        );
+    }
+}
+
+/// 窗口当前所在显示器（HMONITOR 句柄）。
+pub fn monitor_of(hwnd: HWND) -> Option<isize> {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    (!mon.0.is_null()).then_some(mon.0 as isize)
+}
+
+/// 窗口矩形是否覆盖了显示器的完整 bounds（不是 workArea）。
+fn rect_covers_monitor(window: &RECT, monitor: &RECT) -> bool {
+    const TOLERANCE: i32 = 2;
+    (window.left - monitor.left).abs() <= TOLERANCE
+        && (window.top - monitor.top).abs() <= TOLERANCE
+        && (window.right - monitor.right).abs() <= TOLERANCE
+        && (window.bottom - monitor.bottom).abs() <= TOLERANCE
+}
+
+/// 前台是否有全屏应用；返回它所在的显示器。
+///
+/// 判据：前台窗口不是桌面/任务栏/PecoFence/我们自己的卡片；没有标题栏
+/// （`WS_CAPTION`，排除普通最大化窗口）；窗口矩形覆盖所在显示器的完整
+/// bounds（不是 workArea）。游戏 / 全屏视频都会命中。
+///
+/// 用途：全屏时把该显示器的桌面卡片藏起来。亚克力/分层窗口即使被游戏
+/// 盖住，DWM 仍可能继续合成，核显上就是白抢 GPU 和带宽；隐藏后退出全屏
+/// 再恢复（见 `app::run` 的主循环）。
+pub fn fullscreen_app_monitor() -> Option<isize> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GWL_STYLE,
+        WS_CAPTION,
+    };
+
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return None;
+    }
+
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(fg, &mut buf) };
+    if n > 0 {
+        let class = String::from_utf16_lossy(&buf[..n as usize]);
+        if class == WIDGET_CLASS_NAME
+            || class.starts_with("PecoFence.")
+            || matches!(
+                class.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Windows.UI.Core.CoreWindow"
+            )
+        {
+            return None;
+        }
+    }
+
+    // 普通最大化窗口带标题栏，只覆盖 workArea；全屏游戏/视频通常没有。
+    let style = unsafe { GetWindowLongPtrW(fg, GWL_STYLE) } as u32;
+    if style & WS_CAPTION.0 != 0 {
+        return None;
+    }
+
+    let mut wr = RECT::default();
+    if unsafe { GetWindowRect(fg, &mut wr) }.is_err() {
+        return None;
+    }
+    let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+    if mon.0.is_null() {
+        return None;
+    }
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: RECT::default(),
+        rcWork: RECT::default(),
+        dwFlags: 0,
+    };
+    if !unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+        return None;
+    }
+    if rect_covers_monitor(&wr, &mi.rcMonitor) {
+        Some(mon.0 as isize)
+    } else {
+        None
+    }
+}
+
 /// 空闲等待：有消息（含 WinEvent 回调）立即唤醒，超时兜底。
 pub fn wait_message(timeout_ms: u32) {
     unsafe {
@@ -987,4 +1081,31 @@ fn hwnd_of_any_card() -> Option<HWND> {
         EnumWindows(Some(collect), &mut found as *mut Option<isize> as isize);
     }
     found.map(|h| HWND(h as *mut core::ffi::c_void))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rect_covers_monitor;
+    use windows::Win32::Foundation::RECT;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn fullscreen_rect_must_cover_whole_monitor() {
+        let monitor = rect(0, 0, 3200, 2000);
+        assert!(rect_covers_monitor(&rect(0, 0, 3200, 2000), &monitor));
+        // 1~2px 的边框误差仍算全屏
+        assert!(rect_covers_monitor(&rect(-1, 0, 3201, 2001), &monitor));
+        // 普通最大化窗口只覆盖 workArea（任务栏留白）——不算全屏
+        assert!(!rect_covers_monitor(&rect(0, 0, 3200, 1960), &monitor));
+        // 窗口化
+        assert!(!rect_covers_monitor(&rect(100, 100, 1600, 1000), &monitor));
+    }
 }

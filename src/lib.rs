@@ -64,6 +64,9 @@ pub struct Config {
     pub backdrop: Backdrop,
     /// 宿主程序 exe 路径（卡片标题点击时启动/唤醒宿主）。可选。
     pub host_exe: Option<std::path::PathBuf>,
+    /// 前台全屏应用（游戏/视频）时是否自动隐藏其所在显示器的卡片。
+    /// 默认 true；命令行 `--no-fullscreen-hide` 关闭。
+    pub hide_in_fullscreen: bool,
 }
 
 /// 背景合成方式。
