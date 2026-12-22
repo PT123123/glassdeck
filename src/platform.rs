@@ -941,6 +941,67 @@ pub fn card_window_count() -> usize {
     find_card_hwnds().len()
 }
 
+/// PecoFence 桌面栅栏块里的窗口类（Fence/GrabEdge/Shadow/Sentinel）。
+fn is_pecofence_window_class(class: &str) -> bool {
+    matches!(
+        class,
+        "PecoFence.Fence"
+            | "PecoFence.GrabEdge"
+            | "PecoFence.Shadow"
+            | "PecoFence.Sentinel"
+    )
+}
+
+/// PecoFence 栅栏块最上层的可见窗口（EnumWindows 自上而下，第一个命中）。
+///
+/// PecoFence 的锚定模型（anchor.rs::first_intruder）要求它自己的窗口形成
+/// 紧贴桌面 host 的连续块：从 host 往上走，任何夹在中间的可见窗口都算侵入，
+/// 会把栅栏重新抬到它上面。所以 GlassDeck 卡片不能插到栅栏下面——那必然
+/// 落在 host 和栅栏块之间，会被周期检查顶回来。唯一稳定的位置是整块栅栏
+/// 的**上方**；这个函数返回块顶，供放置逻辑把卡片插到它上面。
+fn find_pecofence_block_top() -> Option<isize> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, IsWindowVisible,
+    };
+
+    let mut top: isize = 0;
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let top = unsafe { &mut *(lparam as *mut isize) };
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return 1;
+        }
+        let mut buf = [0u16; 64];
+        let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if n > 0 && is_pecofence_window_class(&String::from_utf16_lossy(&buf[..n as usize])) {
+            *top = hwnd as isize;
+            return 0; // 自上而下，第一个就是块顶
+        }
+        1
+    }
+    unsafe {
+        EnumWindows(Some(collect), &mut top as *mut isize as isize);
+    }
+    (top != 0).then_some(top)
+}
+
+/// 当前全部顶层窗口的 z 序（自上而下）。
+fn top_level_order() -> Vec<isize> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
+
+    let mut out: Vec<isize> = Vec::new();
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let out = unsafe { &mut *(lparam as *mut Vec<isize>) };
+        out.push(hwnd as isize);
+        1
+    }
+    unsafe {
+        EnumWindows(Some(collect), &mut out as *mut Vec<isize> as isize);
+    }
+    out
+}
+
 /// 把**指定**卡片放到「桌面正上方」（每卡层级：topmost 卡片不参与）。
 ///
 /// `desktop` 是要回到桌面带的卡片句柄；`all_cards` 是全部卡片句柄
@@ -998,6 +1059,50 @@ pub fn place_above_desktop(host: isize, desktop: &[isize], all_cards: &[isize]) 
             prev = h;
         }
         let _ = SetWindowPos(host, Some(prev), 0, 0, 0, 0, flags);
+
+        // ④ PecoFence 共存：它的锚定检查要求自己的栅栏块紧贴桌面 host，
+        //    任何夹在 host 和栅栏块之间的可见窗口都会被当成侵入并触发重排。
+        //    所以卡片不能放到栅栏下面（那必然在 host 和栅栏块之间）；唯一
+        //    稳定的位置是整块栅栏的上方。找到块顶，把卡片插到块顶之上、
+        //    其上方第一个非卡片窗口之下。
+        if let Some(block_top) = find_pecofence_block_top() {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOPMOST,
+            };
+            let top_hwnd = WHwnd(block_top as *mut core::ffi::c_void);
+            let top_ex = unsafe { GetWindowLongPtrW(top_hwnd, GWL_EXSTYLE) } as u32;
+            // Peek / 置顶期间不要把卡片抬到普通窗口上面。
+            if top_ex & WS_EX_TOPMOST.0 == 0 {
+                let order = top_level_order();
+                if let Some(top_idx) = order.iter().position(|&h| h == block_top) {
+                    let card_set: Vec<isize> = cards.iter().map(|c| c.0 as isize).collect();
+                    let all_above = cards.iter().all(|c| {
+                        order
+                            .iter()
+                            .position(|&h| h == c.0 as isize)
+                            .is_some_and(|i| i < top_idx)
+                    });
+                    if !all_above {
+                        // 块顶上方第一个不属于卡片的窗口：插到它下面，卡片
+                        // 就落在整块栅栏之上、普通窗口之下。
+                        let anchor = order[..top_idx]
+                            .iter()
+                            .rev()
+                            .find(|h| !card_set.contains(h))
+                            .copied();
+                        if let Some(anchor) = anchor {
+                            let mut prev = WHwnd(anchor as *mut core::ffi::c_void);
+                            for &h in &cards {
+                                if !prev.is_invalid() && prev != h {
+                                    let _ = SetWindowPos(h, Some(prev), 0, 0, 0, 0, flags);
+                                }
+                                prev = h;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1085,7 +1190,7 @@ fn hwnd_of_any_card() -> Option<HWND> {
 
 #[cfg(test)]
 mod tests {
-    use super::rect_covers_monitor;
+    use super::{is_pecofence_window_class, rect_covers_monitor};
     use windows::Win32::Foundation::RECT;
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
@@ -1107,5 +1212,28 @@ mod tests {
         assert!(!rect_covers_monitor(&rect(0, 0, 3200, 1960), &monitor));
         // 窗口化
         assert!(!rect_covers_monitor(&rect(100, 100, 1600, 1000), &monitor));
+    }
+
+    #[test]
+    fn pecofence_window_classes_are_recognized() {
+        for class in [
+            "PecoFence.Fence",
+            "PecoFence.GrabEdge",
+            "PecoFence.Shadow",
+            "PecoFence.Sentinel",
+        ] {
+            assert!(is_pecofence_window_class(class), "{class}");
+        }
+        // Control / MarqueeBand 等辅助窗不在桌面栅栏块里，不能当块顶。
+        for class in [
+            "PecoFence.Control",
+            "PecoFence.MarqueeBand",
+            "glassdeck_card",
+            "Progman",
+            "WorkerW",
+            "",
+        ] {
+            assert!(!is_pecofence_window_class(class), "{class}");
+        }
     }
 }

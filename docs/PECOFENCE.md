@@ -1,7 +1,7 @@
 # 与 PecoFence 共存
 
 GlassDeck 卡片和 PecoFence 栅栏都在「桌面之上、普通窗口之下」这一 z 带。
-两者同时可见时，PecoFence 会反复把自己的栅栏抬到卡片上面，日志刷：
+两者同时可见时，PecoFence 可能反复把自己的栅栏抬到卡片上面，日志刷：
 
 ```text
 pecofence::anchor: fences covered; placing them above the desktop again
@@ -10,37 +10,31 @@ pecofence::anchor: fences covered; placing them above the desktop again
 
 表现出来是桌面层反复重排 / 闪烁，游戏（尤其无边框全屏）下可能有帧时间尖刺。
 
-## 结论：GlassDeck 单方面改 z 序解决不了
+## PecoFence 的锚定模型（源码结论）
 
-PecoFence 0.5.6 的锚定检查把「桌面 host 之上的任意可见窗口」都当成遮挡，
-并不比较它和栅栏的相对顺序；`desktop=false` 是按窗口类判定的。实测这些位置
-都会被它的周期检查（约 250ms）顶回去：
+`crates/app/src/anchor.rs::first_intruder` 从桌面 host 往上走，要求 PecoFence
+自己的窗口形成**紧贴 host 的连续块**；任何夹在 host 和栅栏块之间的可见窗口
+都被当成 intruder，触发重新置顶。因此：
 
-- 卡片在栅栏下面（`SetWindowPos` 到最低 `PecoFence.Shadow` 之后）；
-- 卡片在 `PecoFence.Sentinel`（0×0 锚点）下面、Progman 上面；
-- 把卡片的 owner 设成 Progman（日志仍是 `desktop=false`）。
+- 卡片放到栅栏**下面** = 必然落在 host 和栅栏块之间 = 一定会被顶回来；
+- 卡片放到整块栅栏**上面** = 不在 host → 块 的路径上 = 稳定。
 
-所以不要试图在 GlassDeck 里跟它抢 z 序；**让 PecoFence 换一种放置模式**：
+日志里的 `desktop=false` 只是说 intruder 不是 host 本身，不是按类名白名单
+忽略卡片；PecoFence 0.5.6 没有可配置的类忽略项。
 
-```powershell
-pecofence-cli settings set zorder hwndBottom
-```
+## GlassDeck 0.1.24 的做法
 
-`hwndBottom` 下 PecoFence 把栅栏放到桌面带底部，GlassDeck 卡片保持在它上方；
-实测 60 秒内 `class=glassdeck_card` 的 `fences covered` 事件为 0，z 序稳定：
+`platform::place_above_desktop` 在常规桌面带放置之后，找
+`PecoFence.Fence / GrabEdge / Shadow / Sentinel` 的最上层可见窗口（块顶）；
+如果卡片不在块顶之上，就把它们插到块顶上方、其上方第一个非卡片窗口之下。
+Peek / 置顶期间跳过，避免把卡片抬到普通窗口上面。
 
-```text
-glassdeck_card ... (最上)
-PecoFence.Sentinel
-PecoFence.Fence / GrabEdge / Shadow
-Progman
-```
+实测 PecoFence 默认 `zorder=insertAboveHost` 下：卡片块 189–192 位于栅栏块
+193–203 之上，20 秒内 `class=glassdeck_card` 的 `fences covered` 为 0。
 
-回退：
-
-```powershell
-pecofence-cli settings set zorder insertAboveHost
-```
+> 早期方案 `pecofence-cli settings set zorder hwndBottom` 仍可作为兜底
+> （把栅栏块整体沉到桌面带底部），但 0.1.24 起不再需要。
+> 恢复默认：`pecofence-cli settings set zorder insertAboveHost`
 
 ## 另一个独立问题：PecoFence 的回收站线程
 
