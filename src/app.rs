@@ -260,45 +260,13 @@ pub fn run(cfg: &Config) {
     // 避免高频 SetWindowPos 造成的图标层重排/组件闪烁。
     let mut deferred_reband_at: Option<Instant> = None;
     let mut shell_transition_until: Option<Instant> = None;
-    // 游戏/高性能模式：1 秒一次检测前台全屏应用。命中时隐藏**全部**卡片并
-    // 在隐藏期间跳过渲染（软件光栅很贵），退出全屏再一次性重绘/恢复。
-    let mut last_fullscreen_check = Instant::now();
-    let mut fullscreen_hidden: Option<isize> = None;
-
+    // 高性能模式：数据照常更新到内存，但不主动重绘；卡片始终显示、保留上一帧，
+    // 用户点一下/滚一下卡片时才用最新数据补一帧。它不再和全屏绑定。
     loop {
         // 泵消息：命中测试 / 拖动 / WM_MOVE / WM_CLOSE / 右键菜单 / WinEvent 回调
         platform::pump_messages();
         if platform::quit_requested() {
             break;
-        }
-
-        // 游戏/高性能模式：前台全屏应用（游戏/全屏视频）时隐藏**全部**卡片，
-        // 停掉它们的软件光栅；退出全屏先重绘再显示，避免露出旧帧。
-        if game_mode && last_fullscreen_check.elapsed() >= Duration::from_secs(1) {
-            last_fullscreen_check = Instant::now();
-            let next = platform::fullscreen_app_monitor();
-            let was_hidden = fullscreen_hidden.is_some();
-            let now_hidden = next.is_some();
-            if now_hidden != was_hidden {
-                // 先改状态：退出路径里的 render_all 要看到 None 才会真正绘制。
-                fullscreen_hidden = if now_hidden { next } else { None };
-                if now_hidden {
-                    for card in &cards {
-                        platform::hide_window(card.hwnd());
-                    }
-                } else {
-                    render_all(&renderer, &cards, &snapshot, &modes);
-                    for card in &cards {
-                        platform::show_window(card.hwnd());
-                    }
-                    if let Some(new_anchor) = platform::find_desktop_anchor() {
-                        anchor = new_anchor;
-                    }
-                    apply_z(&cards, &z_modes, anchor);
-                }
-            } else if now_hidden {
-                fullscreen_hidden = next; // 换了一块全屏屏，卡片仍是隐藏的
-            }
         }
 
         // 跨屏 DPI 变化：先按新物理尺寸重建渲染目标，再用新尺寸重绘。
@@ -320,9 +288,7 @@ pub fn run(cfg: &Config) {
                 card.size().0,
                 card.size().1
             );
-            if fullscreen_hidden.is_none() {
-                renderer.present(card, acrylic, |f| (spec.draw)(f, &snapshot, spec.size));
-            }
+            renderer.present(card, acrylic, |f| (spec.draw)(f, &snapshot, spec.size));
         }
 
         // 右键菜单命令（菜单按被右键的卡片生成，这里执行业务）
@@ -362,9 +328,7 @@ pub fn run(cfg: &Config) {
                     store.set_card_backdrop(spec.id, next);
                     save_pos(&store);
                     crate::backdrop::set_enabled(any_acrylic(&modes));
-                    if fullscreen_hidden.is_none() {
-                        render_all(&renderer, &cards, &snapshot, &modes);
-                    }
+                    render_all(&renderer, &cards, &snapshot, &modes);
                 }
                 crate::context_menu::MenuCmd::ToggleGameMode => {
                     let mut store = load_pos_store();
@@ -372,20 +336,10 @@ pub fn run(cfg: &Config) {
                     store.set_game_mode(next);
                     save_pos(&store);
                     game_mode = next;
-                    if next {
-                        // 立刻做一次全屏检测；有全屏应用就本帧隐藏，没有就等下一轮。
-                        last_fullscreen_check = Instant::now() - Duration::from_secs(1);
-                    } else if fullscreen_hidden.is_some() {
-                        // 关掉游戏模式：把隐藏的卡片恢复出来。
-                        fullscreen_hidden = None;
+                    // 关掉高性能模式：立即补一帧，跟上当前数据。开启时内容保持，
+                    // 不主动重绘（用户点/滚卡片时再刷）。
+                    if !next {
                         render_all(&renderer, &cards, &snapshot, &modes);
-                        for card in &cards {
-                            platform::show_window(card.hwnd());
-                        }
-                        if let Some(new_anchor) = platform::find_desktop_anchor() {
-                            anchor = new_anchor;
-                        }
-                        apply_z(&cards, &z_modes, anchor);
                     }
                 }
                 crate::context_menu::MenuCmd::Refresh => {
@@ -427,13 +381,9 @@ pub fn run(cfg: &Config) {
                         }
                     }
                     for card in &added {
-                        if fullscreen_hidden.is_none() {
-                            let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
-                            render_card(&renderer, card, &snapshot, acrylic);
-                            platform::show_window(card.hwnd());
-                        } else {
-                            platform::hide_window(card.hwnd());
-                        }
+                        let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
+                        render_card(&renderer, card, &snapshot, acrylic);
+                        platform::show_window(card.hwnd());
                     }
                     cards.extend(added);
                     crate::backdrop::set_enabled(any_acrylic(&modes));
@@ -539,7 +489,7 @@ pub fn run(cfg: &Config) {
                     "lyrics" => dirty & crate::feed::DIRTY_LYRICS != 0,
                     _ => false,
                 };
-                if hit && fullscreen_hidden.is_none() {
+                if hit && !game_mode {
                     let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
                     render_card(&renderer, card, &snapshot, acrylic);
                 }
@@ -550,19 +500,23 @@ pub fn run(cfg: &Config) {
         // mtime/大小只作廉价触发；字节哈希过滤原样重写；最后再按**可见
         // 数据**（WidgetSnapshot::data_eq）过滤宿主日志/连接状态之类的
         // 非绘制字段——三层都通过才重绘。
-        if let Some(stamp) = state_stamp(&cfg.state_path) {
-            if Some(stamp) != last_stamp {
-                last_stamp = Some(stamp);
-                let hash = state_hash(&cfg.state_path);
-                if hash != last_state_hash {
-                    last_state_hash = hash;
-                    if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
-                        if !snapshot.data_eq(&snap) {
-                            snapshot = snap;
-                            if !cards.is_empty() && fullscreen_hidden.is_none() {
-                                render_all(&renderer, &cards, &snapshot, &modes);
+        // 高性能模式：连 state 都不读，卡片保持上一帧；鼠标点/滚时再补读一次。
+        // 1.5MB 的 state 每 2 秒读+哈希+解析，本身就是一块不小的 CPU。
+        if !game_mode {
+            if let Some(stamp) = state_stamp(&cfg.state_path) {
+                if Some(stamp) != last_stamp {
+                    last_stamp = Some(stamp);
+                    let hash = state_hash(&cfg.state_path);
+                    if hash != last_state_hash {
+                        last_state_hash = hash;
+                        if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
+                            if !snapshot.data_eq(&snap) {
+                                snapshot = snap;
+                                if !cards.is_empty() {
+                                    render_all(&renderer, &cards, &snapshot, &modes);
+                                }
+                                last_today = snapshot.today();
                             }
-                            last_today = snapshot.today();
                         }
                     }
                 }
@@ -589,7 +543,7 @@ pub fn run(cfg: &Config) {
                 if modes.get(idx).copied() != Some(Backdrop::Acrylic) {
                     continue;
                 }
-                if fullscreen_hidden.is_none() {
+                if !game_mode {
                     if let Some(card) = cards.iter().find(|c| c.index() == *idx) {
                         render_card(&renderer, card, &snapshot, true);
                     }
@@ -609,7 +563,7 @@ pub fn run(cfg: &Config) {
         if today != last_today {
             last_today = today;
             snapshot.now_millis = local_now_millis();
-            if !cards.is_empty() && fullscreen_hidden.is_none() {
+            if !cards.is_empty() && !game_mode {
                 render_all(&renderer, &cards, &snapshot, &modes);
             }
         }
@@ -623,7 +577,7 @@ pub fn run(cfg: &Config) {
             // 平时不轮询截图——15MP 的 PrintWindow 每次要几百毫秒，会破坏
             // 「闲置 CPU = 0」；`refresh(false)` 只保留很长的兜底过期时间。
             let force = platform::take_backdrop_dirty();
-            if crate::backdrop::refresh(force) && !cards.is_empty() && fullscreen_hidden.is_none() {
+            if crate::backdrop::refresh(force) && !cards.is_empty() && !game_mode {
                 render_all(&renderer, &cards, &snapshot, &modes);
             }
             if let Some(new_anchor) = platform::find_desktop_anchor() {
@@ -637,15 +591,9 @@ pub fn run(cfg: &Config) {
                 let (new_cards, new_modes) =
                     create_cards(&renderer, &store, global_backdrop, &hidden_ids);
                 if !new_cards.is_empty() {
-                    if fullscreen_hidden.is_none() {
-                        render_all(&renderer, &new_cards, &snapshot, &new_modes);
-                        for card in &new_cards {
-                            platform::show_window(card.hwnd());
-                        }
-                    } else {
-                        for card in &new_cards {
-                            platform::hide_window(card.hwnd());
-                        }
+                    render_all(&renderer, &new_cards, &snapshot, &new_modes);
+                    for card in &new_cards {
+                        platform::show_window(card.hwnd());
                     }
                     cards = new_cards;
                     modes = new_modes;
@@ -663,6 +611,19 @@ pub fn run(cfg: &Config) {
                     z_modes.clear();
                 }
             }
+        }
+
+        // 高性能模式：平时连 state 都不读；用户点/滚卡片时补读一次最新数据，
+        // 再重绘一帧。关闭高性能模式时数据更新会正常读取并重绘。
+        let interacted = platform::take_interact();
+        if game_mode && interacted && !cards.is_empty() {
+            if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
+                snapshot = snap;
+                last_today = snapshot.today();
+                last_stamp = state_stamp(&cfg.state_path);
+                last_state_hash = state_hash(&cfg.state_path);
+            }
+            render_all(&renderer, &cards, &snapshot, &modes);
         }
 
         // 拖动中高频泵消息保证跟手；空闲用 MsgWait 阻塞等待——

@@ -44,8 +44,9 @@ pub struct WidgetPosStore {
     /// 任一存活卡片的右键菜单提供「恢复已关闭的组件」。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub card_hidden: Vec<String>,
-    /// 游戏/高性能模式：全屏应用时隐藏**全部**卡片并跳过渲染。
-    /// None = 默认开（旧存档/首次启动同样默认开）；Some(false) = 用户手动关掉。
+    /// 高性能模式：数据更新不主动重绘，卡片保持上一帧；鼠标点/滚卡片时才
+    /// 用最新数据补一帧。None = 默认开（旧存档/首次启动同样默认开）；
+    /// Some(false) = 用户手动关掉，恢复按数据变化重绘。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<bool>,
     /// v4 兼容字段（读旧档用；写出时省略）。
@@ -63,12 +64,12 @@ impl WidgetPosStore {
         }
     }
 
-    /// 游戏/高性能模式是否开启；旧存档没有这个字段时默认开。
+    /// 高性能模式是否开启；旧存档没有这个字段时默认开。
     pub fn game_mode(&self) -> bool {
         self.game_mode.unwrap_or(true)
     }
 
-    /// 右键菜单切换游戏模式；落盘后下次启动沿用。
+    /// 右键菜单切换高性能模式；落盘后下次启动沿用。
     pub fn set_game_mode(&mut self, on: bool) {
         self.game_mode = Some(on);
     }

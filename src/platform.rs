@@ -58,6 +58,10 @@ static FG_EVENT: AtomicBool = AtomicBool::new(false);
 /// 「过渡期高频重贴」，避免显示桌面动画中途把 Progman 抬到卡片上面。
 static MIN_EVENT: AtomicBool = AtomicBool::new(false);
 
+/// 用户碰过卡片（左/右键、滚轮）。高性能模式靠它决定什么时候补一帧：
+/// 数据更新只进内存，不主动重绘；用户点一下/滚一下才用最新数据重绘。
+static INTERACT: AtomicBool = AtomicBool::new(false);
+
 /// Win+D / 显示桌面动画期间：系统会把顶层窗口按动画轨迹物理挪动，
 /// 这既造成肉眼闪动，又会通过 WM_MOVE 污染位置持久化。
 /// 这期间拦掉一切外部移动（用户拖动除外），由主循环在动画结束后清零。
@@ -292,6 +296,11 @@ pub fn take_fg_event() -> bool {
 
 pub fn take_min_event() -> bool {
     MIN_EVENT.swap(false, Ordering::Relaxed)
+}
+
+/// 取走“用户碰过卡片”的标记（高性能模式下一次点击补一帧）。
+pub fn take_interact() -> bool {
+    INTERACT.swap(false, Ordering::Relaxed)
 }
 
 pub fn clear_shell_transition() {
@@ -661,6 +670,7 @@ unsafe extern "system" fn widget_wndproc(
             }
         }
         WM_LBUTTONDOWN => {
+            INTERACT.store(true, Ordering::Relaxed);
             if idx >= 0 {
                 // WM_MOUSE 消息的 lParam 是**客户区坐标**：ClientToScreen
                 // 换算成按下时刻的屏幕坐标（拖动位移的基准点）。
@@ -717,6 +727,7 @@ unsafe extern "system" fn widget_wndproc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            INTERACT.store(true, Ordering::Relaxed);
             let drag = DRAG.lock().unwrap().take();
             if let Some(drag) = drag {
                 if drag.hwnd == hwnd {
@@ -772,6 +783,7 @@ unsafe extern "system" fn widget_wndproc(
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEWHEEL => {
             // 高字 = 滚动量（120 的倍数）。只入队，语义由引擎/皮肤决定。
+            INTERACT.store(true, Ordering::Relaxed);
             let delta = (wparam.0 >> 16) as u16 as i16 as i32;
             WHEEL.lock().unwrap().push((idx.max(0) as usize, delta));
             LRESULT(0)
@@ -781,6 +793,7 @@ unsafe extern "system" fn widget_wndproc(
             // 引擎主循环执行。菜单内容按被右键的那张卡片生成（idx = 皮肤索引）。
             // 统一用光标的屏幕坐标（WM_CONTEXTMENU 的 lparam 可能是 -1 =
             // 键盘菜单键触发）。
+            INTERACT.store(true, Ordering::Relaxed);
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             super::context_menu::popup(hwnd, pt.x, pt.y, idx.max(0) as usize);

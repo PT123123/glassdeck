@@ -5,8 +5,9 @@
 //! - `--data <dir>`：位置持久化目录（缺省 = --state 所在目录，复用旧存档）；
 //! - `--backdrop layered|acrylic`：背景（默认 acrylic = 壁纸真模糊）；
 //! - `--host <exe>`：宿主程序路径（点卡片标题启动/唤醒宿主）；
-//! - `--no-game-mode`：关闭游戏/高性能模式（全屏时隐藏全部卡片并跳过渲染，默认开启）。
-//!   `--no-fullscreen-hide` 是旧名，等价。
+//! - `--no-game-mode`：关闭高性能模式（卡片保持显示，数据更新不主动重绘，
+//!   点/滚卡片才刷新；默认开启）。`--no-high-performance` / `--no-fullscreen-hide`
+//!   是等价别名。
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -50,7 +51,7 @@ fn parse_args() -> Result<glassdeck::Config, String> {
                 };
             }
             "--host" => host_exe = Some(PathBuf::from(args.next().ok_or("--host 缺参数")?)),
-            "--no-game-mode" | "--no-fullscreen-hide" => game_mode = false,
+            "--no-game-mode" | "--no-high-performance" | "--no-fullscreen-hide" => game_mode = false,
             "--help" | "-h" => {
                 println!(
                     "glassdeck — Win11 桌面组件框架\n\

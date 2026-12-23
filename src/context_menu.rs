@@ -46,7 +46,7 @@ pub enum MenuCmd {
     RestoreCards,
     /// 单独退出某张卡片（皮肤索引）。
     QuitCard(usize),
-    /// 切换游戏/高性能模式（全屏时隐藏全部卡片并跳过渲染）。
+    /// 切换高性能模式（卡片保持显示，数据更新不主动重绘，点按/滚轮时刷新）。
     ToggleGameMode,
     /// 退出整个进程。
     Quit,
@@ -103,7 +103,7 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
     let refresh_label = wide("刷新数据");
     let restore_label = wide("恢复已关闭的组件");
     let open_label = wide("打开数据目录");
-    let game_mode_label = wide("游戏/高性能模式（全屏时隐藏并停渲染）");
+    let game_mode_label = wide("高性能模式（内容保持，点按刷新）");
     let quit_card_label = wide(&format!("退出「{}」", spec.title));
     let quit_all_label = wide("退出 GlassDeck（全部）");
 

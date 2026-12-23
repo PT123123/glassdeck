@@ -64,8 +64,9 @@ pub struct Config {
     pub backdrop: Backdrop,
     /// 宿主程序 exe 路径（卡片标题点击时启动/唤醒宿主）。可选。
     pub host_exe: Option<std::path::PathBuf>,
-    /// 游戏/高性能模式：前台全屏应用时隐藏全部卡片并跳过渲染，退出全屏再恢复。
-    /// 默认 true；命令行 `--no-game-mode`（旧名 `--no-fullscreen-hide`）关闭。
+    /// 高性能模式：卡片保持显示，数据更新不主动重绘，鼠标点/滚卡片时才用
+    /// 最新数据补一帧。默认 true；命令行 `--no-game-mode` / `--no-high-performance`
+    /// （旧名 `--no-fullscreen-hide`）关闭。
     pub game_mode: bool,
 }
 
