@@ -5,7 +5,8 @@
 //! - `--data <dir>`：位置持久化目录（缺省 = --state 所在目录，复用旧存档）；
 //! - `--backdrop layered|acrylic`：背景（默认 acrylic = 壁纸真模糊）；
 //! - `--host <exe>`：宿主程序路径（点卡片标题启动/唤醒宿主）；
-//! - `--no-fullscreen-hide`：全屏游戏/视频时不自动隐藏卡片（默认隐藏）。
+//! - `--no-game-mode`：关闭游戏/高性能模式（全屏时隐藏全部卡片并跳过渲染，默认开启）。
+//!   `--no-fullscreen-hide` 是旧名，等价。
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -13,7 +14,7 @@ fn main() {
     let cfg = match parse_args() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("glassdeck: {e}\n用法: glassdeck --state <state.json> [--data <dir>] [--backdrop layered|acrylic] [--host <宿主exe>] [--no-fullscreen-hide]");
+            eprintln!("glassdeck: {e}\n用法: glassdeck --state <state.json> [--data <dir>] [--backdrop layered|acrylic] [--host <宿主exe>] [--no-game-mode]");
             std::process::exit(2);
         }
     };
@@ -34,7 +35,7 @@ fn parse_args() -> Result<glassdeck::Config, String> {
     let mut data_dir = None;
     let mut backdrop = Backdrop::Acrylic;
     let mut host_exe = None;
-    let mut hide_in_fullscreen = true;
+    let mut game_mode = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -49,13 +50,13 @@ fn parse_args() -> Result<glassdeck::Config, String> {
                 };
             }
             "--host" => host_exe = Some(PathBuf::from(args.next().ok_or("--host 缺参数")?)),
-            "--no-fullscreen-hide" => hide_in_fullscreen = false,
+            "--no-game-mode" | "--no-fullscreen-hide" => game_mode = false,
             "--help" | "-h" => {
                 println!(
                     "glassdeck — Win11 桌面组件框架\n\
                      用法: glassdeck --state <state.json> [--data <dir>]\n\
                                   [--backdrop layered|acrylic] [--host <宿主exe>]\n\
-                                  [--no-fullscreen-hide]"
+                                  [--no-game-mode]"
                 );
                 std::process::exit(0);
             }
@@ -74,6 +75,6 @@ fn parse_args() -> Result<glassdeck::Config, String> {
         data_dir,
         backdrop,
         host_exe,
-        hide_in_fullscreen,
+        game_mode,
     })
 }

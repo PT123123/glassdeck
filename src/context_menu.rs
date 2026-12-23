@@ -46,6 +46,8 @@ pub enum MenuCmd {
     RestoreCards,
     /// 单独退出某张卡片（皮肤索引）。
     QuitCard(usize),
+    /// 切换游戏/高性能模式（全屏时隐藏全部卡片并跳过渲染）。
+    ToggleGameMode,
     /// 退出整个进程。
     Quit,
 }
@@ -68,6 +70,7 @@ const ID_REFRESH_STOCK: i32 = 6;
 const ID_REFRESH_WEATHER: i32 = 7;
 const ID_RESTORE: i32 = 8;
 const ID_QUIT_CARD: i32 = 9;
+const ID_TOGGLE_GAME_MODE: i32 = 10;
 /// 预设股票子菜单从 100 起（与 [`crate::feed::PRESETS`] 下标对应）。
 const ID_STOCK_BASE: i32 = 100;
 /// 预设城市子菜单从 200 起（与 [`crate::feed::CITIES`] 下标对应）。
@@ -89,6 +92,7 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
     let z_topmost = store.card_z(spec.id).unwrap_or(store.z_mode())
         == crate::persist::ZMode::Topmost;
     let has_hidden = !store.card_hidden.is_empty();
+    let game_mode = store.game_mode();
 
     let wide = |t: &str| -> Vec<u16> { t.encode_utf16().chain(std::iter::once(0)).collect() };
     let pin_label = if z_topmost {
@@ -99,6 +103,7 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
     let refresh_label = wide("刷新数据");
     let restore_label = wide("恢复已关闭的组件");
     let open_label = wide("打开数据目录");
+    let game_mode_label = wide("游戏/高性能模式（全屏时隐藏并停渲染）");
     let quit_card_label = wide(&format!("退出「{}」", spec.title));
     let quit_all_label = wide("退出 GlassDeck（全部）");
 
@@ -124,6 +129,13 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
             &backdrop_label,
         );
         add(menu, MF_STRING.0, ID_REFRESH, &refresh_label);
+        let checked_game = if game_mode { MF_CHECKED.0 } else { 0 };
+        add(
+            menu,
+            MF_STRING.0 | checked_game,
+            ID_TOGGLE_GAME_MODE,
+            &game_mode_label,
+        );
 
         // ---- 卡片专属项 ----
         match spec.id {
@@ -216,6 +228,7 @@ pub fn popup(hwnd: HWND, x: i32, y: i32, card_index: usize) {
                 ID_TOGGLE_PIN => MenuCmd::ToggleCardZMode(card_index),
                 ID_TOGGLE_CARD_BACKDROP => MenuCmd::ToggleCardBackdrop(card_index),
                 ID_REFRESH => MenuCmd::Refresh,
+                ID_TOGGLE_GAME_MODE => MenuCmd::ToggleGameMode,
                 ID_REFRESH_STOCK => MenuCmd::RefreshStock,
                 ID_REFRESH_WEATHER => MenuCmd::RefreshWeather,
                 ID_OPEN_DATA_DIR => MenuCmd::OpenDataDir,

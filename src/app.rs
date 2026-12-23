@@ -159,6 +159,8 @@ pub fn run(cfg: &Config) {
 
     // 壁纸模糊底图：本进程有任意一张亚克力卡片时才抓（每卡开关）。
     let store = load_pos_store();
+    // 游戏/高性能模式：存档偏好（默认开），命令行 --no-game-mode 可强制关闭。
+    let mut game_mode = cfg.game_mode && store.game_mode();
     // 背景合成方式：右键菜单的选择（已落盘）> 命令行 --backdrop。
     // 环境变量 GLASSDECK_BACKDROP 可强制覆盖全局缺省（真机验证用，不落盘）；
     // 每张卡还可在右键菜单里单独覆盖（store.card_backdrop）。
@@ -258,8 +260,8 @@ pub fn run(cfg: &Config) {
     // 避免高频 SetWindowPos 造成的图标层重排/组件闪烁。
     let mut deferred_reband_at: Option<Instant> = None;
     let mut shell_transition_until: Option<Instant> = None;
-    // 全屏应用检测（1 秒一次，开销可忽略）：游戏/全屏视频时隐藏该显示器的
-    // 卡片，退出全屏再恢复。只做窗口 ShowWindow，不销毁渲染目标。
+    // 游戏/高性能模式：1 秒一次检测前台全屏应用。命中时隐藏**全部**卡片并
+    // 在隐藏期间跳过渲染（软件光栅很贵），退出全屏再一次性重绘/恢复。
     let mut last_fullscreen_check = Instant::now();
     let mut fullscreen_hidden: Option<isize> = None;
 
@@ -270,32 +272,32 @@ pub fn run(cfg: &Config) {
             break;
         }
 
-        // 全屏应用（游戏/视频）：DWM 对桌面带的亚克力/分层窗口仍会合成，
-        // 核显上白抢 GPU/带宽。隐藏前台窗口所在显示器的卡片；其他屏保留。
-        // 退出全屏先重绘再显示，避免露出隐藏期间的旧帧。
-        if cfg.hide_in_fullscreen && last_fullscreen_check.elapsed() >= Duration::from_secs(1) {
+        // 游戏/高性能模式：前台全屏应用（游戏/全屏视频）时隐藏**全部**卡片，
+        // 停掉它们的软件光栅；退出全屏先重绘再显示，避免露出旧帧。
+        if game_mode && last_fullscreen_check.elapsed() >= Duration::from_secs(1) {
             last_fullscreen_check = Instant::now();
             let next = platform::fullscreen_app_monitor();
-            if next != fullscreen_hidden {
-                let was_hidden = fullscreen_hidden.is_some();
-                if next.is_none() {
-                    render_all(&renderer, &cards, &snapshot, &modes);
-                }
-                for card in &cards {
-                    let on_target = platform::monitor_of(card.hwnd()) == next;
-                    if next.is_some() && on_target {
+            let was_hidden = fullscreen_hidden.is_some();
+            let now_hidden = next.is_some();
+            if now_hidden != was_hidden {
+                // 先改状态：退出路径里的 render_all 要看到 None 才会真正绘制。
+                fullscreen_hidden = if now_hidden { next } else { None };
+                if now_hidden {
+                    for card in &cards {
                         platform::hide_window(card.hwnd());
-                    } else {
+                    }
+                } else {
+                    render_all(&renderer, &cards, &snapshot, &modes);
+                    for card in &cards {
                         platform::show_window(card.hwnd());
                     }
-                }
-                if next.is_none() || was_hidden {
                     if let Some(new_anchor) = platform::find_desktop_anchor() {
                         anchor = new_anchor;
                     }
                     apply_z(&cards, &z_modes, anchor);
                 }
-                fullscreen_hidden = next;
+            } else if now_hidden {
+                fullscreen_hidden = next; // 换了一块全屏屏，卡片仍是隐藏的
             }
         }
 
@@ -318,7 +320,9 @@ pub fn run(cfg: &Config) {
                 card.size().0,
                 card.size().1
             );
-            renderer.present(card, acrylic, |f| (spec.draw)(f, &snapshot, spec.size));
+            if fullscreen_hidden.is_none() {
+                renderer.present(card, acrylic, |f| (spec.draw)(f, &snapshot, spec.size));
+            }
         }
 
         // 右键菜单命令（菜单按被右键的卡片生成，这里执行业务）
@@ -358,7 +362,31 @@ pub fn run(cfg: &Config) {
                     store.set_card_backdrop(spec.id, next);
                     save_pos(&store);
                     crate::backdrop::set_enabled(any_acrylic(&modes));
-                    render_all(&renderer, &cards, &snapshot, &modes);
+                    if fullscreen_hidden.is_none() {
+                        render_all(&renderer, &cards, &snapshot, &modes);
+                    }
+                }
+                crate::context_menu::MenuCmd::ToggleGameMode => {
+                    let mut store = load_pos_store();
+                    let next = !game_mode;
+                    store.set_game_mode(next);
+                    save_pos(&store);
+                    game_mode = next;
+                    if next {
+                        // 立刻做一次全屏检测；有全屏应用就本帧隐藏，没有就等下一轮。
+                        last_fullscreen_check = Instant::now() - Duration::from_secs(1);
+                    } else if fullscreen_hidden.is_some() {
+                        // 关掉游戏模式：把隐藏的卡片恢复出来。
+                        fullscreen_hidden = None;
+                        render_all(&renderer, &cards, &snapshot, &modes);
+                        for card in &cards {
+                            platform::show_window(card.hwnd());
+                        }
+                        if let Some(new_anchor) = platform::find_desktop_anchor() {
+                            anchor = new_anchor;
+                        }
+                        apply_z(&cards, &z_modes, anchor);
+                    }
                 }
                 crate::context_menu::MenuCmd::Refresh => {
                     last_stamp = None; // 强制下一轮重读
@@ -399,9 +427,13 @@ pub fn run(cfg: &Config) {
                         }
                     }
                     for card in &added {
-                        let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
-                        render_card(&renderer, card, &snapshot, acrylic);
-                        platform::show_window(card.hwnd());
+                        if fullscreen_hidden.is_none() {
+                            let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
+                            render_card(&renderer, card, &snapshot, acrylic);
+                            platform::show_window(card.hwnd());
+                        } else {
+                            platform::hide_window(card.hwnd());
+                        }
                     }
                     cards.extend(added);
                     crate::backdrop::set_enabled(any_acrylic(&modes));
@@ -507,7 +539,7 @@ pub fn run(cfg: &Config) {
                     "lyrics" => dirty & crate::feed::DIRTY_LYRICS != 0,
                     _ => false,
                 };
-                if hit {
+                if hit && fullscreen_hidden.is_none() {
                     let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
                     render_card(&renderer, card, &snapshot, acrylic);
                 }
@@ -527,7 +559,7 @@ pub fn run(cfg: &Config) {
                     if let Some(snap) = crate::layout::load_snapshot(&cfg.state_path) {
                         if !snapshot.data_eq(&snap) {
                             snapshot = snap;
-                            if !cards.is_empty() {
+                            if !cards.is_empty() && fullscreen_hidden.is_none() {
                                 render_all(&renderer, &cards, &snapshot, &modes);
                             }
                             last_today = snapshot.today();
@@ -557,8 +589,10 @@ pub fn run(cfg: &Config) {
                 if modes.get(idx).copied() != Some(Backdrop::Acrylic) {
                     continue;
                 }
-                if let Some(card) = cards.iter().find(|c| c.index() == *idx) {
-                    render_card(&renderer, card, &snapshot, true);
+                if fullscreen_hidden.is_none() {
+                    if let Some(card) = cards.iter().find(|c| c.index() == *idx) {
+                        render_card(&renderer, card, &snapshot, true);
+                    }
                 }
             }
         } else if !moved.is_empty() {
@@ -575,7 +609,7 @@ pub fn run(cfg: &Config) {
         if today != last_today {
             last_today = today;
             snapshot.now_millis = local_now_millis();
-            if !cards.is_empty() {
+            if !cards.is_empty() && fullscreen_hidden.is_none() {
                 render_all(&renderer, &cards, &snapshot, &modes);
             }
         }
@@ -589,7 +623,7 @@ pub fn run(cfg: &Config) {
             // 平时不轮询截图——15MP 的 PrintWindow 每次要几百毫秒，会破坏
             // 「闲置 CPU = 0」；`refresh(false)` 只保留很长的兜底过期时间。
             let force = platform::take_backdrop_dirty();
-            if crate::backdrop::refresh(force) && !cards.is_empty() {
+            if crate::backdrop::refresh(force) && !cards.is_empty() && fullscreen_hidden.is_none() {
                 render_all(&renderer, &cards, &snapshot, &modes);
             }
             if let Some(new_anchor) = platform::find_desktop_anchor() {
@@ -603,9 +637,15 @@ pub fn run(cfg: &Config) {
                 let (new_cards, new_modes) =
                     create_cards(&renderer, &store, global_backdrop, &hidden_ids);
                 if !new_cards.is_empty() {
-                    render_all(&renderer, &new_cards, &snapshot, &new_modes);
-                    for card in &new_cards {
-                        platform::show_window(card.hwnd());
+                    if fullscreen_hidden.is_none() {
+                        render_all(&renderer, &new_cards, &snapshot, &new_modes);
+                        for card in &new_cards {
+                            platform::show_window(card.hwnd());
+                        }
+                    } else {
+                        for card in &new_cards {
+                            platform::hide_window(card.hwnd());
+                        }
                     }
                     cards = new_cards;
                     modes = new_modes;

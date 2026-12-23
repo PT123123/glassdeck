@@ -44,6 +44,10 @@ pub struct WidgetPosStore {
     /// 任一存活卡片的右键菜单提供「恢复已关闭的组件」。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub card_hidden: Vec<String>,
+    /// 游戏/高性能模式：全屏应用时隐藏**全部**卡片并跳过渲染。
+    /// None = 默认开（旧存档/首次启动同样默认开）；Some(false) = 用户手动关掉。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_mode: Option<bool>,
     /// v4 兼容字段（读旧档用；写出时省略）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fragment: Option<(i32, i32)>,
@@ -57,6 +61,16 @@ impl WidgetPosStore {
             Some("topmost") => ZMode::Topmost,
             _ => ZMode::Desktop,
         }
+    }
+
+    /// 游戏/高性能模式是否开启；旧存档没有这个字段时默认开。
+    pub fn game_mode(&self) -> bool {
+        self.game_mode.unwrap_or(true)
+    }
+
+    /// 右键菜单切换游戏模式；落盘后下次启动沿用。
+    pub fn set_game_mode(&mut self, on: bool) {
+        self.game_mode = Some(on);
     }
 
     pub fn set_z_mode(&mut self, m: ZMode) {
@@ -257,6 +271,16 @@ mod tests {
             .find(|s| s.id == id)
             .map(|s| s.default_pos)
             .unwrap()
+    }
+
+    #[test]
+    fn game_mode_defaults_on_and_roundtrips() {
+        let mut store = store_from("{}");
+        assert!(store.game_mode());
+        store.set_game_mode(false);
+        let text = serde_json::to_string(&store).unwrap();
+        let back: WidgetPosStore = serde_json::from_str(&text).unwrap();
+        assert!(!back.game_mode());
     }
 
     #[test]
