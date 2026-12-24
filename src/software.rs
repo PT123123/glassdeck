@@ -430,7 +430,7 @@ mod tests {
         use crate::feed::{FcDay, PrecipSlot, StockCard, TrendMode, WeatherFull};
         let now = crate::feed::now_secs() * 1000;
         let weather = WeatherFull {
-            area: "广州 · 黄埔区 · 开源大道东",
+            area: "广州 · 黄埔区 · 开源大道东".into(),
             code: 61,
             is_day: true,
             temp: Some(23.4),

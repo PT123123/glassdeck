@@ -52,7 +52,7 @@ pub struct StockCard {
 }
 
 /// 一天预报。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FcDay {
     /// `MM/DD`（Open-Meteo 的 daily.time 截取）。
     pub date: String,
@@ -64,7 +64,7 @@ pub struct FcDay {
 }
 
 /// 未来 2 小时降水的一个 15 分钟槽位。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PrecipSlot {
     /// `HH:MM`。
     pub time: String,
@@ -73,10 +73,10 @@ pub struct PrecipSlot {
 }
 
 /// 天气卡数据（Open-Meteo 详细布局的全部字段）。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WeatherFull {
-    /// 位置说明（如「广州 · 黄埔区 · 开源大道东」）。
-    pub area: &'static str,
+    /// 位置说明（如「广州 · 黄埔区 · 开源大道东」）。String 以便缓存到磁盘。
+    pub area: String,
     pub code: i64,
     pub is_day: bool,
     pub temp: Option<f64>,
@@ -144,6 +144,27 @@ fn save_prefs(p: &FeedPrefs) {
     if let Some(path) = prefs_path() {
         if let Ok(b) = serde_json::to_vec_pretty(p) {
             let _ = std::fs::write(path, b);
+        }
+    }
+}
+
+/// 最后一次成功抓到的天气：重启/切游戏后先顶上，别显示“等待数据”。
+fn weather_cache_path() -> Option<std::path::PathBuf> {
+    crate::CONFIG
+        .get()
+        .map(|c| c.data_dir.join("feed_weather.json"))
+}
+
+fn load_weather_cache() -> Option<WeatherFull> {
+    let path = weather_cache_path()?;
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_weather_cache(w: &WeatherFull) {
+    if let Some(path) = weather_cache_path() {
+        if let Ok(bytes) = serde_json::to_vec_pretty(w) {
+            let _ = std::fs::write(path, bytes);
         }
     }
 }
@@ -249,11 +270,26 @@ pub fn currency_of(secid: &str) -> &'static str {
 // ================================================================ HTTP 抓取
 
 /// 带超时与 UA 的 GET（ureq 阻塞式，只在后台线程调用）。
+///
+/// 优先复用系统代理（本机没有直连出口）；没有代理/显式 HTTPS_PROXY 时直连。
 fn http_get(url: &str) -> Result<String, String> {
-    let agent: ureq::Agent = ureq::AgentBuilder::new()
+    let mut builder = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(10))
-        .user_agent("Mozilla/5.0")
-        .build();
+        .user_agent("Mozilla/5.0");
+    #[cfg(windows)]
+    let proxy = crate::platform::system_proxy_url();
+    #[cfg(not(windows))]
+    let proxy: Option<String> = None;
+    let proxy = std::env::var("HTTPS_PROXY")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .or(proxy);
+    if let Some(proxy) = proxy {
+        if let Ok(p) = ureq::Proxy::new(proxy) {
+            builder = builder.proxy(p);
+        }
+    }
+    let agent = builder.build();
     let resp = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
     resp.into_string().map_err(|e| format!("read body: {e}"))
 }
@@ -503,7 +539,7 @@ pub fn parse_open_meteo(
     }
 
     Ok(WeatherFull {
-        area,
+        area: area.to_string(),
         code,
         is_day,
         temp: gnum(cur, "temperature_2m"),
@@ -682,6 +718,8 @@ pub fn start() {
     std::thread::Builder::new()
         .name("glassdeck-feed".into())
         .spawn(|| {
+            let cached_weather = load_weather_cache();
+            let has_cached_weather = cached_weather.is_some();
             {
                 let mut g = FEED.lock().unwrap();
                 let prefs = load_prefs();
@@ -691,8 +729,13 @@ pub fn start() {
                     next_weather: Instant::now(),
                     prefs,
                     stock: None,
-                    weather: None,
+                    weather: cached_weather,
                 });
+            }
+            // 缓存可能早于引擎首帧就绪：置一次脏位让引擎补画，否则高性能
+            // 模式下首帧若赶在 feed 线程初始化之前，会一直停在等待占位。
+            if has_cached_weather {
+                DIRTY.fetch_or(DIRTY_WEATHER, Ordering::Relaxed);
             }
             loop {
                 // 只在锁内领取任务并预占下一次时间，HTTP 全部在锁外跑。
@@ -753,16 +796,25 @@ pub fn start() {
                     }
                     if weather_due {
                         let preset = city_by_name(&city);
-                        if let Some(w) = fetch_weather(preset) {
-                            let mut g = FEED.lock().unwrap();
-                            if let Some(inner) = g.as_mut() {
-                                if inner.prefs.city == city {
-                                    inner.weather = Some(w);
-                                    DIRTY.fetch_or(DIRTY_WEATHER, Ordering::Relaxed);
-                                } else {
-                                    // 抓取期间切了城市：立刻重来。
-                                    inner.next_weather = Instant::now();
+                        let fetched = fetch_weather(preset);
+                        let mut g = FEED.lock().unwrap();
+                        if let Some(inner) = g.as_mut() {
+                            if inner.prefs.city == city {
+                                match fetched {
+                                    Some(w) => {
+                                        save_weather_cache(&w);
+                                        inner.weather = Some(w);
+                                        DIRTY.fetch_or(DIRTY_WEATHER, Ordering::Relaxed);
+                                        inner.next_weather = Instant::now() + Duration::from_secs(1800);
+                                    }
+                                    None => {
+                                        // 失败别等 30 分钟：60 秒后再试；缓存里的旧数据继续显示。
+                                        inner.next_weather = Instant::now() + Duration::from_secs(60);
+                                    }
                                 }
+                            } else {
+                                // 抓取期间切了城市：立刻重来。
+                                inner.next_weather = Instant::now();
                             }
                         }
                     }
@@ -981,7 +1033,7 @@ mod tests {
           }
         }"#;
         let w = parse_open_meteo(raw, Some("2026-12-08T15:00"), 0, WEATHER_AREA).unwrap();
-        assert_eq!(w.area, WEATHER_AREA);
+        assert_eq!(w.area.as_str(), WEATHER_AREA);
         assert_eq!(w.temp, Some(21.4));
         assert_eq!(w.code, 2);
         assert!(w.is_day);

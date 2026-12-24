@@ -138,6 +138,20 @@ fn render_card(renderer: &Renderer, card: &Card, snapshot: &WidgetSnapshot, acry
     renderer.present(card, acrylic, |f| (spec.draw)(f, snapshot, spec.size));
 }
 
+/// 当前 feed 已经有数据的来源位（与 [`crate::feed::DIRTY_STOCK`] /
+/// [`crate::feed::DIRTY_WEATHER`] 对齐）。用于判断首帧之后是否发生了
+/// 「从无到有」的数据到达。
+fn feed_ready_bits() -> u8 {
+    let mut bits = 0;
+    if crate::feed::stock().is_some() {
+        bits |= crate::feed::DIRTY_STOCK;
+    }
+    if crate::feed::weather().is_some() {
+        bits |= crate::feed::DIRTY_WEATHER;
+    }
+    bits
+}
+
 // ================================================================ 独立进程入口
 
 /// GlassDeck 进程入口：自己的单实例、渲染后端、窗口与数据监视循环。
@@ -241,6 +255,9 @@ pub fn run(cfg: &Config) {
 
     // 初次数据：读当前数据文件；读不到就渲染空态（宿主还没起过）
     let mut snapshot = crate::layout::load_snapshot(&cfg.state_path).unwrap_or_default();
+    // 首帧里已经画进去的 feed 数据位：高性能模式下只对「首帧之后才到」的
+    // 行情/天气补一帧，避免卡片一直停在「等待数据/连接中」。
+    let mut feed_ready_drawn = feed_ready_bits();
     render_all(&renderer, &cards, &snapshot, &modes);
     for card in &cards {
         platform::show_window(card.hwnd());
@@ -339,6 +356,7 @@ pub fn run(cfg: &Config) {
                     // 关掉高性能模式：立即补一帧，跟上当前数据。开启时内容保持，
                     // 不主动重绘（用户点/滚卡片时再刷）。
                     if !next {
+                        feed_ready_drawn = feed_ready_bits();
                         render_all(&renderer, &cards, &snapshot, &modes);
                     }
                 }
@@ -483,15 +501,26 @@ pub fn run(cfg: &Config) {
         }
         if dirty != 0 && !cards.is_empty() {
             for card in &cards {
-                let hit = match skins::SKINS[card.index()].id {
-                    "stock" => dirty & crate::feed::DIRTY_STOCK != 0,
-                    "weather" => dirty & crate::feed::DIRTY_WEATHER != 0,
-                    "lyrics" => dirty & crate::feed::DIRTY_LYRICS != 0,
-                    _ => false,
+                let id = skins::SKINS[card.index()].id;
+                let bit = match id {
+                    "stock" => crate::feed::DIRTY_STOCK,
+                    "weather" => crate::feed::DIRTY_WEATHER,
+                    "lyrics" => crate::feed::DIRTY_LYRICS,
+                    _ => 0,
                 };
-                if hit && !game_mode {
+                let hit = bit != 0 && dirty & bit != 0;
+                // 高性能模式平时保持上一帧；但行情/天气**首次**拿到数据必须补
+                // 一帧（启动时数据往往晚于首帧，否则会一直停在等待占位）。
+                // 之后再更新只走点按/滚动的交互补帧，不再自动重绘。
+                let first_ready = hit
+                    && bit & (crate::feed::DIRTY_STOCK | crate::feed::DIRTY_WEATHER) != 0
+                    && feed_ready_drawn & bit == 0;
+                if hit && (!game_mode || first_ready) {
                     let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
                     render_card(&renderer, card, &snapshot, acrylic);
+                    if first_ready {
+                        feed_ready_drawn |= bit;
+                    }
                 }
             }
         }
@@ -623,6 +652,7 @@ pub fn run(cfg: &Config) {
                 last_stamp = state_stamp(&cfg.state_path);
                 last_state_hash = state_hash(&cfg.state_path);
             }
+            feed_ready_drawn = feed_ready_bits();
             render_all(&renderer, &cards, &snapshot, &modes);
         }
 

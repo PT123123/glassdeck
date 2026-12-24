@@ -520,6 +520,86 @@ pub fn hide_window(hwnd: HWND) {
     }
 }
 
+/// Windows 系统代理（HKCU Internet Settings，ProxyEnable=1 且 ProxyServer 非空）。
+///
+/// 本机没有直连出口（百度/QQ/中国天气网直连都连不上），feed 的 ureq 必须复用
+/// 用户已经开着的系统代理；没有代理时返回 None，调用方直连。
+pub fn system_proxy_url() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    };
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    let enable_name = wide("ProxyEnable");
+    let server_name = wide("ProxyServer");
+
+    let mut enable: u32 = 0;
+    let mut size: u32 = 4;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            enable_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            &mut enable as *mut _ as *mut core::ffi::c_void,
+            &mut size,
+        )
+    };
+    if rc != 0 || enable == 0 {
+        return None;
+    }
+
+    let mut buf = [0u16; 512];
+    let mut size = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            server_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut size,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let len = (size as usize / 2).saturating_sub(1);
+    let raw = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    // "host:port" 或 "http=host:port;https=host:port"。
+    let server = raw
+        .split(';')
+        .find_map(|part| {
+            let p = part.trim();
+            if let Some(v) = p.strip_prefix("https=") {
+                Some(v)
+            } else if let Some(v) = p.strip_prefix("http=") {
+                Some(v)
+            } else if !p.contains('=') {
+                Some(p)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(raw.as_str());
+    if server.is_empty() {
+        None
+    } else if server.contains("://") {
+        Some(server.to_string())
+    } else {
+        Some(format!("http://{server}"))
+    }
+}
+
 /// 窗口当前所在显示器（HMONITOR 句柄）。
 pub fn monitor_of(hwnd: HWND) -> Option<isize> {
     use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
