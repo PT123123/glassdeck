@@ -102,6 +102,8 @@ fn charset() -> Vec<char> {
     v.extend("上证成创业板指A".chars());
     // 歌词卡：中文标点（歌词是任意文本，汉字由 lyric_charset() 补）
     v.extend("！？、；：“”‘’《》【】…—～".chars());
+    // Clash 流量卡：标题 / 上下行 / 阈值页脚
+    v.extend("流量行阈用".chars());
     v.sort_unstable();
     v.dedup();
     v

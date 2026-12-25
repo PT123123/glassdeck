@@ -149,6 +149,9 @@ fn feed_ready_bits() -> u8 {
     if crate::feed::weather().is_some() {
         bits |= crate::feed::DIRTY_WEATHER;
     }
+    if crate::clash::snapshot().is_some() {
+        bits |= crate::feed::DIRTY_CLASH;
+    }
     bits
 }
 
@@ -160,6 +163,8 @@ pub fn run(cfg: &Config) {
 
     // 数据自抓线程（东财行情 + Open-Meteo 天气，Rainmeter 同款）。
     crate::feed::start();
+    // Clash 流量：读宿主写的快照文件（采集与累计在宿主那边，纯 Rust 实现）。
+    crate::clash::start();
     // 歌词：只读 SmtcReader 写出的 state.txt/lyrics.tsv，不额外起进程。
     crate::lyrics::start(cfg.data_dir.clone());
 
@@ -506,6 +511,7 @@ pub fn run(cfg: &Config) {
                     "stock" => crate::feed::DIRTY_STOCK,
                     "weather" => crate::feed::DIRTY_WEATHER,
                     "lyrics" => crate::feed::DIRTY_LYRICS,
+                    "clash" => crate::feed::DIRTY_CLASH,
                     _ => 0,
                 };
                 let hit = bit != 0 && dirty & bit != 0;
@@ -513,9 +519,17 @@ pub fn run(cfg: &Config) {
                 // 一帧（启动时数据往往晚于首帧，否则会一直停在等待占位）。
                 // 之后再更新只走点按/滚动的交互补帧，不再自动重绘。
                 let first_ready = hit
-                    && bit & (crate::feed::DIRTY_STOCK | crate::feed::DIRTY_WEATHER) != 0
+                    && bit
+                        & (crate::feed::DIRTY_STOCK
+                            | crate::feed::DIRTY_WEATHER
+                            | crate::feed::DIRTY_CLASH)
+                        != 0
                     && feed_ready_drawn & bit == 0;
-                if hit && (!game_mode || first_ready) {
+                // Clash 流量是**计数器**：停在旧帧等于没有数据，所以它不受
+                // 高性能模式「保持上一帧」的约束——数据一变就重绘这一张。
+                // 轮询 30s 一次、只画一张，CPU 后端单帧 ~6ms，开销可忽略。
+                let always_live = id == "clash";
+                if hit && (!game_mode || first_ready || always_live) {
                     let acrylic = modes.get(&card.index()).copied() == Some(Backdrop::Acrylic);
                     render_card(&renderer, card, &snapshot, acrylic);
                     if first_ready {

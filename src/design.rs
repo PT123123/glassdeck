@@ -34,7 +34,7 @@ pub const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
 pub const CARD_PAD: f32 = 14.0;
 
 /// 卡片逻辑尺寸（必须与 `skins::SKINS` 注册表一致，有测试锁死）。
-pub const CARD_SIZES: [(&str, f32, f32); 5] = [
+pub const CARD_SIZES: [(&str, f32, f32); 6] = [
     // 155 = CARD_PAD(14) + 热力网格宽(7×16+15=127) + CARD_PAD(14)：
     // 网格左右缘恰好落在内容边界上，右侧不再多出一截留白。
     ("fragment", 155.0, 212.0),
@@ -42,6 +42,8 @@ pub const CARD_SIZES: [(&str, f32, f32); 5] = [
     ("weather", 320.0, 340.0),
     ("stock", 250.0, 174.0),
     ("lyrics", 560.0, 150.0),
+    // Clash 流量：与行情卡同宽，行高多留一点给阈值进度条。
+    ("clash", 250.0, 174.0),
 ];
 
 /// 正文最小字号（96dpi 逻辑像素）。
@@ -406,6 +408,16 @@ pub mod slots {
         pub const LINE2: usize = 4;
         pub const N: usize = 5;
     }
+
+    pub mod clash {
+        pub const TITLE: usize = 0;
+        pub const DAY: usize = 1;
+        pub const TOTAL: usize = 2;
+        pub const UP: usize = 3;
+        pub const DOWN: usize = 4;
+        pub const FOOT: usize = 5;
+        pub const N: usize = 6;
+    }
 }
 
 #[allow(dead_code)] // build.rs 的编译单元只用到部分序号
@@ -434,6 +446,12 @@ pub mod rects {
         pub const COVER: usize = 0;
         pub const PROGRESS: usize = 1;
         pub const N: usize = 2;
+    }
+
+    pub mod clash {
+        /// 阈值进度条轨道（前景墨迹：文字不得压线）。
+        pub const TRACK: usize = 0;
+        pub const N: usize = 1;
     }
 }
 
@@ -734,6 +752,7 @@ pub fn cards(scale: f32, m: &dyn Metrics) -> Vec<BuiltCard> {
         weather(scale, m),
         stock(scale, m),
         lyrics(scale, m),
+        clash(scale, m),
     ]
 }
 
@@ -1196,6 +1215,44 @@ fn lyrics(scale: f32, m: &dyn Metrics) -> BuiltCard {
     );
 
     b.finish(slots::lyrics::N)
+}
+
+// ---------------------------------------------------------------- Clash 流量
+
+/// 「Clash 流量」卡：今日累计上行 / 下行 + 阈值进度条。
+///
+/// 数据由宿主（vigorhub）的 `clash` 模块采集并累计后写快照文件，本卡只渲染；
+/// 采集口径见宿主侧实现（纯 Rust，不依赖 node / python 运行时）。
+fn clash(scale: f32, m: &dyn Metrics) -> BuiltCard {
+    let (w, h) = (CARD_SIZES[5].1, CARD_SIZES[5].2);
+    let mut b = Builder::new("clash", w, h, scale, m);
+
+    b.text(14.0, 14.0, Align::Left, "Clash 流量", 13.0, true, "Clash 流量");
+    b.text(236.0, 14.0, Align::Right, "今日", 13.0, false, "今日");
+    b.text(
+        14.0,
+        36.0,
+        Align::Left,
+        "888.88 GB",
+        24.0,
+        true,
+        "888.88 GB",
+    );
+    b.text(14.0, 76.0, Align::Left, "上行 888.88 GB", 13.0, false, "上行 888.88 GB");
+    b.text(14.0, 96.0, Align::Left, "下行 888.88 GB", 13.0, false, "下行 888.88 GB");
+    // 阈值进度条轨道（前景墨迹：文字不得压线）。
+    b.rect(14.0, 118.0, 222.0, 8.0);
+    b.text(
+        14.0,
+        132.0,
+        Align::Left,
+        "已用 100% · 阈值 888.88 GB",
+        13.0,
+        false,
+        "已用 100% · 阈值 888.88 GB",
+    );
+
+    b.finish(slots::clash::N)
 }
 
 // ================================================================ 构建期校验

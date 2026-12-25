@@ -619,6 +619,8 @@ pub const DIRTY_STOCK: u8 = 1;
 pub const DIRTY_WEATHER: u8 = 2;
 /// [`take_dirty`] 的位：歌词有新值（引擎侧另有歌词脏位，同值合并）。
 pub const DIRTY_LYRICS: u8 = 4;
+/// [`take_dirty`] 的位：Clash 流量有新值。
+pub const DIRTY_CLASH: u8 = 8;
 
 /// 离屏渲染/布局验收（`dump_card_renders` 测试）注入样例数据用；
 /// 正常运行不调用（数据只由抓取线程写入）。
@@ -828,6 +830,11 @@ pub fn start() {
 /// 引擎主循环每轮调用：取走重绘脏位（见 [`DIRTY_STOCK`] 等）。
 pub fn take_dirty() -> u8 {
     DIRTY.swap(0, Ordering::Relaxed)
+}
+
+/// 置脏位（供其它数据源模块复用，例如 Clash 流量快照）。
+pub fn mark_dirty(bits: u8) {
+    DIRTY.fetch_or(bits, Ordering::Relaxed);
 }
 
 /// 当前行情卡数据（快照克隆）。

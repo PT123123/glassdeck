@@ -499,6 +499,14 @@ mod tests {
             fetched_ms: now,
         };
         crate::feed::inject_for_render(Some(stock), Some(weather));
+        // Clash 流量卡：样例快照（走运行时同一读取路径 `clash::snapshot()`）。
+        crate::clash::inject_for_render(Some(crate::clash::ClashSnapshot {
+            up_bytes: 323_573_436,
+            down_bytes: 644_184_675,
+            threshold_bytes: 2 * 1024 * 1024 * 1024,
+            alerted: false,
+            updated_ms: now,
+        }));
     }
 
     /// 逐字符串的精确墨迹分析：RecordCanvas 记下皮肤发出的每个 text() 调用，
@@ -633,6 +641,7 @@ mod tests {
             "weather" => &crate::precomp::WEATHER[t],
             "stock" => &crate::precomp::STOCK[t],
             "lyrics" => &crate::precomp::LYRICS[t],
+            "clash" => &crate::precomp::CLASH[t],
             other => unreachable!("unknown skin id {other}"),
         }
     }

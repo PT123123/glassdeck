@@ -32,6 +32,7 @@ pub mod app;
 #[cfg(windows)]
 mod backdrop;
 #[cfg(windows)]
+pub mod clash;
 pub mod context_menu;
 pub mod feed;
 #[cfg(windows)]

@@ -14,6 +14,7 @@
 //! 子模块清单：[`fragment`]（今日碎片）、[`sleep`]（昨晚睡眠）、
 //! [`stock`]（行情）、[`weather`]（天气）、[`lyrics`]（桌面歌词）。
 
+mod clash;
 mod fragment;
 mod lyrics;
 mod sleep;
@@ -86,6 +87,15 @@ pub static SKINS: &[SkinSpec] = &[
         default_pos: (1203, 610),
         title_click_w: 120.0,
         draw: lyrics::draw,
+    },
+    SkinSpec {
+        id: "clash",
+        title: "Clash 流量",
+        // 与行情卡同宽；高度 174 = 165 + 上下 CARD_PAD 余量
+        size: (250.0, 174.0),
+        default_pos: (1046, 450),
+        title_click_w: 70.0,
+        draw: clash::draw,
     },
 ];
 
